@@ -55,7 +55,7 @@ class ImgReaderViewModel:
     from the ViewModel and pushes user actions back to it.
     """
 
-    INTENSITY_MAX_VALUE = 1000.0
+    INTENSITY_MAX_VALUE = 10.0
 
     def __init__(self) -> None:
         self.model = ImgReaderModel()

@@ -18,7 +18,7 @@ class ImgReaderApp:
 
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
-    INTENSITY_MAX_VALUE = 1000.0
+    INTENSITY_MAX_VALUE = 10.0
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
