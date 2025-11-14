@@ -6,9 +6,20 @@ internal (x, y) coordinates and external (H, K, L) coordinates for pixels,
 as well as read pixel values.
 """
 
-import fabio
-import numpy as np
 from typing import Optional, Tuple, Dict, Any
+
+import numpy as np
+
+try:
+    import fabio
+except ModuleNotFoundError as exc:
+    raise ModuleNotFoundError(
+        "The 'fabio' package is required to read .img files. Install it with "
+        "'pip install -r requirements.txt' or 'pip install fabio'."
+    ) from exc
+
+# Note: tkinter is imported lazily inside the file-selection function to
+# avoid requiring a GUI when the dialog is not used.
 
 
 class ImgReader:
@@ -250,3 +261,62 @@ class ImgReader:
             shape = self.data.shape if self.data is not None else "unknown"
             return f"ImgReader(filepath='{self.filepath}', shape={shape})"
         return "ImgReader(no file open)"
+
+def select_file_dialog(initialdir: Optional[str] = None) -> Optional[str]:
+    """
+    Open a file-selection dialog and return the chosen filepath.
+
+    Args:
+        initialdir: Optional initial directory for the dialog.
+
+    Returns:
+        The selected filepath as a string, or `None` if the dialog was
+        cancelled.
+    """
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except Exception:
+        # If tkinter is not available (headless environment), return None
+        return None
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        filepath = filedialog.askopenfilename(
+            title="Select .img file",
+            initialdir=initialdir or "",
+            filetypes=[("IMG files", "*.img"), ("All files", "*")]
+        )
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    return filepath or None
+
+
+@classmethod
+def from_file_dialog(cls, initialdir: Optional[str] = None) -> Optional['ImgReader']:
+    """
+    Convenience constructor that opens a file-selection dialog, then loads
+    and returns an `ImgReader` for the selected file.
+
+    Args:
+        initialdir: Optional initial directory for the dialog.
+
+    Returns:
+        An `ImgReader` instance if a file was selected and opened successfully,
+        otherwise `None`.
+    """
+    filepath = select_file_dialog(initialdir=initialdir)
+    if not filepath:
+        return None
+    reader = cls()
+    reader.open(filepath)
+    return reader
+
+# Attach the convenience constructor to the class so it can be used as
+# `ImgReader.from_file_dialog(...)` without changing other code.
+setattr(ImgReader, "from_file_dialog", from_file_dialog)
