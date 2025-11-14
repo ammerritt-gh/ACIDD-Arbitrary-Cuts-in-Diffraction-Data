@@ -49,6 +49,7 @@ class ImgReaderApp(QMainWindow):
         self.cut_markers = []  # List of marker items
         self.cut_line = None  # Line connecting the markers
         self.current_cut_coords = None  # (x1, y1, x2, y2) for the active cut
+        self.cut_boxes = []  # Visual representation of integration boxes
         
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
@@ -501,6 +502,80 @@ class ImgReaderApp(QMainWindow):
         
         # Update the cut plot
         self.cuts_dock.update_cut_plot(bin_numbers, intensities)
+        
+        # Update visual representation of integration boxes
+        self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
+    
+    def _update_cut_boxes_visualization(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        bin_size: float,
+        step_size: float
+    ) -> None:
+        """Draw rectangles showing the integration boxes."""
+        # Clear previous boxes
+        for box in self.cut_boxes:
+            self.image_view.removeItem(box)
+        self.cut_boxes.clear()
+        
+        # Calculate line parameters
+        dx = x2 - x1
+        dy = y2 - y1
+        line_length = np.sqrt(dx**2 + dy**2)
+        
+        if line_length < 1e-6:
+            return
+        
+        # Unit vectors
+        ux = dx / line_length
+        uy = dy / line_length
+        px = -uy
+        py = ux
+        
+        # Number of bins
+        num_bins = max(1, int(np.ceil(line_length / step_size)))
+        
+        # Draw each box (limit to reasonable number for performance)
+        max_boxes_to_draw = 50
+        step_for_drawing = max(1, num_bins // max_boxes_to_draw)
+        
+        for bin_idx in range(0, min(num_bins, max_boxes_to_draw * step_for_drawing), step_for_drawing):
+            t = (bin_idx + 0.5) * step_size
+            if t > line_length:
+                break
+            
+            center_x = x1 + t * ux
+            center_y = y1 + t * uy
+            
+            # Create box corners
+            half_length = step_size / 2.0
+            half_width = bin_size / 2.0
+            
+            corners_x = [
+                center_x - half_length * ux - half_width * px,
+                center_x + half_length * ux - half_width * px,
+                center_x + half_length * ux + half_width * px,
+                center_x - half_length * ux + half_width * px,
+                center_x - half_length * ux - half_width * px,  # Close the box
+            ]
+            corners_y = [
+                center_y - half_length * uy - half_width * py,
+                center_y + half_length * uy - half_width * py,
+                center_y + half_length * uy + half_width * py,
+                center_y - half_length * uy + half_width * py,
+                center_y - half_length * uy - half_width * py,  # Close the box
+            ]
+            
+            # Draw box
+            box = pg.PlotDataItem(
+                corners_x, corners_y,
+                pen=pg.mkPen('y', width=1, style=Qt.PenStyle.DotLine)
+            )
+            self.image_view.addItem(box)
+            self.cut_boxes.append(box)
     
     def _on_marker_moved(self, marker) -> None:
         """Handle marker position changes (dragging)."""
@@ -528,6 +603,11 @@ class ImgReaderApp(QMainWindow):
         if self.cut_line is not None:
             self.image_view.removeItem(self.cut_line)
             self.cut_line = None
+        
+        # Clear integration boxes
+        for box in self.cut_boxes:
+            self.image_view.removeItem(box)
+        self.cut_boxes.clear()
     
     def _on_delete_cut_clicked(self) -> None:
         """Handle deletion of the selected cut."""
