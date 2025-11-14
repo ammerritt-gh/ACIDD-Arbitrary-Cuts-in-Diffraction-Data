@@ -82,6 +82,38 @@ python example_usage.py path/to/your/file.img
 python example_usage.py path/to/your/file.img 100 150
 ```
 
+### GUI Launcher
+
+Start a minimal Tkinter interface that provides a button for loading `.img`
+files via the standard file dialog:
+
+```bash
+python main.py
+```
+
+Once running, click **Load .img File** to open a dialog, choose a file, and the
+window will display:
+
+- A grayscale preview of the image (auto-scaled to fit the window)
+- Live coordinate readouts as you move the mouse (x/y, H/K/L, and pixel value)
+- Image dimensions, pixel statistics (min/max/mean/center), and a header preview
+- Min/Max intensity sliders (actual pixel values) plus a linear/log display toggle
+
+## Troubleshooting
+
+- **Fabio missing**: The `ImgReader` relies on the [fabio](https://www.silx.org/doc/fabio/latest/getting_started.html)
+    library. Install all dependencies with `pip install -r requirements.txt`.
+- **Verify your file**: Run the quick check below. If it prints the shape and a
+    sample pixel value, fabio can read your file and the GUI should work as well.
+
+```bash
+python -c "import fabio; img = fabio.open(r'data/TaSe2_2_0002_0035_unwarp_1_030_0p8.img'); print('shape:', img.data.shape); print('center pixel:', img.data[img.data.shape[0]//2, img.data.shape[1]//2])"
+```
+
+- **Still failing?** Note the exact error message shown in the console or GUI
+    dialog and share it; the message already includes the filename and the reason
+    raised by fabio.
+
 ## API Reference
 
 ### ImgReader Class
