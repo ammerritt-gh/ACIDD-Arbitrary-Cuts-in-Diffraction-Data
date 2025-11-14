@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, List
 
 from .img_reader import ImgReader
 
@@ -185,3 +185,202 @@ class ImgReaderViewModel:
             "mean": float(data.mean()),
             "center": float(data[height // 2, width // 2]),
         }
+
+    def compute_cut(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        bin_size: float,
+        step_size: float
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Compute an arbitrary cut through the image data.
+
+        Args:
+            x1, y1: Coordinates of the first marker
+            x2, y2: Coordinates of the second marker
+            bin_size: Width of integration box perpendicular to the cut line
+            step_size: Distance between integration boxes along the cut line
+
+        Returns:
+            Tuple of (bin_numbers, integrated_intensities)
+        """
+        data = self.get_data()
+        height, width = data.shape
+
+        # Calculate line parameters
+        dx = x2 - x1
+        dy = y2 - y1
+        line_length = np.sqrt(dx**2 + dy**2)
+
+        if line_length < 1e-6:
+            return np.array([]), np.array([])
+
+        # Unit vector along the line
+        ux = dx / line_length
+        uy = dy / line_length
+
+        # Unit vector perpendicular to the line
+        px = -uy
+        py = ux
+
+        # Number of bins along the line
+        num_bins = max(1, int(np.ceil(line_length / step_size)))
+
+        bin_numbers = []
+        intensities = []
+
+        # For each bin along the line
+        for bin_idx in range(num_bins):
+            # Center of this bin along the line
+            t = (bin_idx + 0.5) * step_size
+            if t > line_length:
+                break
+
+            center_x = x1 + t * ux
+            center_y = y1 + t * uy
+
+            # Integrate over the bin area
+            integrated_intensity = self._integrate_box(
+                data, width, height,
+                center_x, center_y,
+                ux, uy, px, py,
+                step_size, bin_size
+            )
+
+            bin_numbers.append(bin_idx)
+            intensities.append(integrated_intensity)
+
+        return np.array(bin_numbers), np.array(intensities)
+
+    def _integrate_box(
+        self,
+        data: np.ndarray,
+        width: int,
+        height: int,
+        center_x: float,
+        center_y: float,
+        ux: float,
+        uy: float,
+        px: float,
+        py: float,
+        length: float,
+        width_perp: float
+    ) -> float:
+        """
+        Integrate pixel values over a rectangular box with partial pixel coverage.
+
+        Args:
+            data: Image data array
+            width, height: Image dimensions
+            center_x, center_y: Center of the integration box
+            ux, uy: Unit vector along the cut line
+            px, py: Unit vector perpendicular to the cut line
+            length: Length of the box parallel to the cut line
+            width_perp: Width of the box perpendicular to the cut line
+
+        Returns:
+            Integrated intensity value
+        """
+        # Define the four corners of the integration box
+        half_length = length / 2.0
+        half_width = width_perp / 2.0
+
+        corners = [
+            (center_x - half_length * ux - half_width * px,
+             center_y - half_length * uy - half_width * py),
+            (center_x + half_length * ux - half_width * px,
+             center_y + half_length * uy - half_width * py),
+            (center_x + half_length * ux + half_width * px,
+             center_y + half_length * uy + half_width * py),
+            (center_x - half_length * ux + half_width * px,
+             center_y - half_length * uy + half_width * py),
+        ]
+
+        # Find bounding box in pixel coordinates
+        xs = [c[0] for c in corners]
+        ys = [c[1] for c in corners]
+        min_x = max(0, int(np.floor(min(xs))))
+        max_x = min(width - 1, int(np.ceil(max(xs))))
+        min_y = max(0, int(np.floor(min(ys))))
+        max_y = min(height - 1, int(np.ceil(max(ys))))
+
+        total_intensity = 0.0
+
+        # Iterate over all pixels in the bounding box
+        for py_idx in range(min_y, max_y + 1):
+            for px_idx in range(min_x, max_x + 1):
+                # Calculate the coverage of this pixel by the integration box
+                coverage = self._calculate_pixel_coverage(
+                    px_idx, py_idx, corners
+                )
+
+                if coverage > 0:
+                    pixel_value = data[py_idx, px_idx]
+                    total_intensity += pixel_value * coverage
+
+        return total_intensity
+
+    def _calculate_pixel_coverage(
+        self,
+        px: int,
+        py: int,
+        box_corners: List[Tuple[float, float]]
+    ) -> float:
+        """
+        Calculate what fraction of a pixel is covered by a box.
+
+        Args:
+            px, py: Pixel coordinates
+            box_corners: List of 4 corner points defining the box
+
+        Returns:
+            Coverage fraction (0.0 to 1.0)
+        """
+        # Sample the pixel at multiple sub-pixel locations
+        samples_per_dim = 5
+        sample_step = 1.0 / samples_per_dim
+        
+        inside_count = 0
+        total_samples = samples_per_dim * samples_per_dim
+
+        for i in range(samples_per_dim):
+            for j in range(samples_per_dim):
+                sample_x = px + (i + 0.5) * sample_step
+                sample_y = py + (j + 0.5) * sample_step
+
+                if self._point_in_polygon(sample_x, sample_y, box_corners):
+                    inside_count += 1
+
+        return inside_count / total_samples
+
+    @staticmethod
+    def _point_in_polygon(x: float, y: float, polygon: List[Tuple[float, float]]) -> bool:
+        """
+        Check if a point is inside a polygon using ray casting algorithm.
+
+        Args:
+            x, y: Point coordinates
+            polygon: List of (x, y) tuples defining polygon vertices
+
+        Returns:
+            True if point is inside polygon, False otherwise
+        """
+        n = len(polygon)
+        inside = False
+
+        p1x, p1y = polygon[0]
+        for i in range(1, n + 1):
+            p2x, p2y = polygon[i % n]
+            if y > min(p1y, p2y):
+                if y <= max(p1y, p2y):
+                    if x <= max(p1x, p2x):
+                        if p1y != p2y:
+                            xinters = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
+                        if p1x == p2x or x <= xinters:
+                            inside = not inside
+            p1x, p1y = p2x, p2y
+
+        return inside
