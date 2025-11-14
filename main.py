@@ -6,8 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import numpy as np
-from PIL import Image
-from PIL import ImageQt
+import pyqtgraph as pg
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
@@ -29,7 +28,7 @@ class ImgReaderApp(QMainWindow):
 
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
-    INTENSITY_MAX_VALUE = 1000.0
+    INTENSITY_MAX_VALUE = 10.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -41,8 +40,6 @@ class ImgReaderApp(QMainWindow):
         # ViewModel holds reader and presentation state
         self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
-        self.pixmap: QPixmap | None = None
-        self.display_scale: float = 1.0
         self._slider_update_in_progress = False
         
         # Create central widget (empty, we use docks)
@@ -53,6 +50,16 @@ class ImgReaderApp(QMainWindow):
         self.file_dock = create_file_dock(self)
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
+
+        # Prefer the plot dock to be the prominent central area: resize docks
+        try:
+            # Make file dock narrow, plot dock take most horizontal space
+            self.resizeDocks([self.file_dock, self.plot_dock], [220, max(400, self.width() - 220)], Qt.Horizontal)
+            # Make view controls shorter vertically compared with plot area
+            self.resizeDocks([self.plot_dock, self.view_controls_dock], [max(400, self.height() - 160), 160], Qt.Vertical)
+        except Exception:
+            # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
+            pass
         
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
@@ -60,181 +67,6 @@ class ImgReaderApp(QMainWindow):
         
         # Create menu bar for restoring docks
         self._create_menu_bar()
-        
-    def _create_file_dock(self) -> QDockWidget:
-        """Create dock for file loading and metadata."""
-        dock = QDockWidget("File Information", self)
-        dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        # Prevent accidental closure
-        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-        
-        widget = QWidget()
-        layout = QVBoxLayout()
-        
-        # Load button
-        load_btn = QPushButton("Load .img File")
-        load_btn.clicked.connect(self.load_file)
-        layout.addWidget(load_btn)
-        
-        # Status label
-        self.status_label = QLabel("No file loaded. Click the button to select an .img file.")
-        self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
-        
-        # Separator
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        line.setFrameShadow(QFrame.Shadow.Sunken)
-        layout.addWidget(line)
-        
-        # Details text area
-        self.details_text = QTextEdit()
-        self.details_text.setReadOnly(True)
-        self.details_text.setPlainText("Load an image to see metadata, statistics, and interactively inspect pixels.")
-        layout.addWidget(self.details_text)
-        
-        widget.setLayout(layout)
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
-        return dock
-        
-    def _create_plot_dock(self) -> QDockWidget:
-        """Create dock for main plot display."""
-        dock = QDockWidget("Image Display", self)
-        dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-        # Prevent accidental closure
-        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-        
-        widget = QWidget()
-        layout = QVBoxLayout()
-        
-        # Zoom controls
-        zoom_layout = QHBoxLayout()
-        zoom_layout.addWidget(QLabel("Zoom:"))
-        self.zoom_in_btn = QPushButton("+")
-        self.zoom_in_btn.setMaximumWidth(40)
-        self.zoom_in_btn.clicked.connect(self.zoom_in)
-        zoom_layout.addWidget(self.zoom_in_btn)
-        self.zoom_out_btn = QPushButton("-")
-        self.zoom_out_btn.setMaximumWidth(40)
-        self.zoom_out_btn.clicked.connect(self.zoom_out)
-        zoom_layout.addWidget(self.zoom_out_btn)
-        self.zoom_reset_btn = QPushButton("Reset")
-        self.zoom_reset_btn.setMaximumWidth(60)
-        self.zoom_reset_btn.clicked.connect(self.zoom_reset)
-        zoom_layout.addWidget(self.zoom_reset_btn)
-        self.zoom_label = QLabel("100%")
-        self.zoom_label.setMinimumWidth(50)
-        zoom_layout.addWidget(self.zoom_label)
-        zoom_layout.addStretch()
-        layout.addLayout(zoom_layout)
-        
-        # Scroll area for image canvas
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(False)
-        scroll_area.setStyleSheet("QScrollArea { background-color: #111111; }")
-        
-        # Image canvas
-        self.canvas_label = QLabel()
-        self.canvas_label.setStyleSheet("QLabel { background-color: #111111; }")
-        self.canvas_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.canvas_label.setMouseTracking(True)
-        self.canvas_label.mouseMoveEvent = self.on_canvas_motion
-        self.canvas_label.wheelEvent = self.on_canvas_wheel
-        
-        scroll_area.setWidget(self.canvas_label)
-        layout.addWidget(scroll_area)
-        
-        # Cursor info label
-        self.cursor_label = QLabel("Hover over the image to inspect pixels.")
-        self.cursor_label.setStyleSheet("QLabel { font-family: 'Courier New', monospace; }")
-        layout.addWidget(self.cursor_label)
-        
-        widget.setLayout(layout)
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        return dock
-        
-    def _create_view_controls_dock(self) -> QDockWidget:
-        """Create dock for view controls (intensity scaling)."""
-        dock = QDockWidget("View Controls", self)
-        dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.BottomDockWidgetArea)
-        # Prevent accidental closure
-        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
-        
-        widget = QWidget()
-        layout = QVBoxLayout()
-        
-        # Intensity scaling group
-        intensity_group = QGroupBox("Intensity Scaling")
-        intensity_layout = QVBoxLayout()
-        
-        # Min value slider
-        min_layout = QHBoxLayout()
-        min_layout.addWidget(QLabel("Min value:"))
-        self.low_slider = QSlider(Qt.Orientation.Horizontal)
-        self.low_slider.setMinimum(0)
-        self.low_slider.setMaximum(1000)
-        self.low_slider.setValue(0)
-        self.low_slider.setEnabled(False)
-        self.low_slider.valueChanged.connect(self.on_low_slider_change)
-        min_layout.addWidget(self.low_slider, 1)
-        self.low_entry = QLineEdit("0.0")
-        self.low_entry.setMaximumWidth(80)
-        self.low_entry.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.low_entry.returnPressed.connect(self.on_low_entry_commit)
-        self.low_entry.editingFinished.connect(self.on_low_entry_commit)
-        min_layout.addWidget(self.low_entry)
-        self.low_label = QLabel("min")
-        self.low_label.setMinimumWidth(100)
-        min_layout.addWidget(self.low_label)
-        intensity_layout.addLayout(min_layout)
-        
-        # Max value slider
-        max_layout = QHBoxLayout()
-        max_layout.addWidget(QLabel("Max value:"))
-        self.high_slider = QSlider(Qt.Orientation.Horizontal)
-        self.high_slider.setMinimum(0)
-        self.high_slider.setMaximum(1000)
-        self.high_slider.setValue(1000)
-        self.high_slider.setEnabled(False)
-        self.high_slider.valueChanged.connect(self.on_high_slider_change)
-        max_layout.addWidget(self.high_slider, 1)
-        self.high_entry = QLineEdit("1.0")
-        self.high_entry.setMaximumWidth(80)
-        self.high_entry.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.high_entry.returnPressed.connect(self.on_high_entry_commit)
-        self.high_entry.editingFinished.connect(self.on_high_entry_commit)
-        max_layout.addWidget(self.high_entry)
-        self.high_label = QLabel("max")
-        self.high_label.setMinimumWidth(100)
-        max_layout.addWidget(self.high_label)
-        intensity_layout.addLayout(max_layout)
-        
-        # Scale mode radio buttons
-        mode_layout = QHBoxLayout()
-        mode_layout.addWidget(QLabel("Scale:"))
-        self.scale_button_group = QButtonGroup()
-        self.linear_radio = QRadioButton("Linear")
-        self.linear_radio.setChecked(True)
-        self.linear_radio.toggled.connect(self.on_intensity_mode_change)
-        self.scale_button_group.addButton(self.linear_radio)
-        mode_layout.addWidget(self.linear_radio)
-        self.log_radio = QRadioButton("Log")
-        self.log_radio.toggled.connect(self.on_intensity_mode_change)
-        self.scale_button_group.addButton(self.log_radio)
-        mode_layout.addWidget(self.log_radio)
-        mode_layout.addStretch()
-        intensity_layout.addLayout(mode_layout)
-        
-        intensity_group.setLayout(intensity_layout)
-        layout.addWidget(intensity_group)
-        layout.addStretch()
-        
-        widget.setLayout(layout)
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
-        return dock
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -264,17 +96,15 @@ class ImgReaderApp(QMainWindow):
         self._update_zoom_display()
     
     def _update_zoom_display(self) -> None:
-        """Update the zoom label and refresh canvas."""
+        """Update the zoom label and apply zoom to PyQtGraph view."""
         self.zoom_label.setText(f"{int(self.vm.zoom_factor * 100)}%")
-        self._refresh_canvas()
-    
-    def on_canvas_wheel(self, event: QWheelEvent) -> None:
-        """Handle mouse wheel for zooming."""
-        if event.angleDelta().y() > 0:
-            self.zoom_in()
-        else:
-            self.zoom_out()
-        event.accept()
+        # Apply zoom to the ImageView by scaling the view
+        if hasattr(self, 'image_view'):
+            self.image_view.getView().setRange(
+                xRange=(0, self.vm.image_size[0] / self.vm.zoom_factor),
+                yRange=(0, self.vm.image_size[1] / self.vm.zoom_factor),
+                padding=0
+            )
         
     def load_file(self) -> None:
         """Open a file dialog and load the selected .img file."""
@@ -352,44 +182,39 @@ class ImgReaderApp(QMainWindow):
         self.details_text.setPlainText(summary)
     
     def _update_canvas(self, data: np.ndarray) -> None:
-        """Render the image data onto the canvas."""
+        """Render the image data as a heatmap using PyQtGraph."""
         if data.size == 0:
-            self.canvas_label.clear()
-            self.pixmap = None
-            self.image_size = (0, 0)
-            self.display_scale = 1.0
+            if hasattr(self, 'image_view'):
+                self.image_view.clear()
+            self.vm.image_size = (0, 0)
             return
         
-        normalized, low_value, high_value = self.vm.get_normalized_image()
-        # synchronize ViewModel state back into UI controls
-        self.vm.low_value = low_value
-        self.vm.high_value = high_value
+        # Get the intensity scaling values
+        low_value = self.vm.low_value
+        high_value = self.vm.high_value
         self._update_intensity_labels(low_value, high_value)
         self._update_slider_values(low_value, high_value)
         
-        height, width = normalized.shape
-        
-        # Apply zoom factor to the display
-        base_scale = min(
-            self.MAX_DISPLAY_WIDTH / width,
-            self.MAX_DISPLAY_HEIGHT / height,
-            1.0,
-        )
-        scale = base_scale * self.vm.zoom_factor
-        display_width = max(1, int(width * scale))
-        display_height = max(1, int(height * scale))
-        
-        image = Image.fromarray(normalized, mode="L")
-        if scale != 1.0:
-            image = image.resize((display_width, display_height), Image.Resampling.BILINEAR)
-        
-        # Convert PIL Image to QPixmap
-        qimage = ImageQt.toqimage(image)
-        self.pixmap = QPixmap.fromImage(qimage)
-        self.canvas_label.setPixmap(self.pixmap)
-        self.canvas_label.resize(display_width, display_height)
+        height, width = data.shape
         self.vm.image_size = (width, height)
-        self.display_scale = scale if scale > 0 else 1.0
+        
+        # Apply intensity scaling to the data for display
+        display_data = np.clip(data, low_value, high_value)
+        
+        # Apply log scaling if enabled
+        if self.vm.intensity_mode == "log":
+            # Normalize to 0-1 range
+            normalized = (display_data - low_value) / (high_value - low_value + 1e-10)
+            # Apply log scaling
+            display_data = low_value + (high_value - low_value) * np.log10(1.0 + 9.0 * normalized) / np.log10(10.0)
+        
+        # Set the image data in PyQtGraph ImageView
+        # Transpose because PyQtGraph expects (width, height) but numpy is (height, width)
+        self.image_view.setImage(display_data.T, autoRange=True, autoLevels=False, 
+                                 levels=(low_value, high_value))
+        
+        # Apply zoom
+        self._update_zoom_display()
     
     def _configure_intensity_controls(self, data: np.ndarray) -> None:
         # Delegated to ViewModel; keep this method for backward compatibility
@@ -415,7 +240,7 @@ class ImgReaderApp(QMainWindow):
         self.high_entry.setText(f"{high:.3g}")
         self._slider_update_in_progress = False
     
-    def on_canvas_motion(self, event) -> None:
+    def on_canvas_motion(self, pos) -> None:
         """Handle mouse movement over the canvas to show pixel info."""
         try:
             data = self.vm.get_data()
@@ -427,9 +252,15 @@ class ImgReaderApp(QMainWindow):
         if width == 0 or height == 0:
             return
         
-        scale = self.display_scale if self.display_scale else 1.0
-        x = int(event.pos().x() / scale)
-        y = int(event.pos().y() / scale)
+        # Get mouse position in scene coordinates
+        if hasattr(self, 'image_view'):
+            mouse_point = self.image_view.getView().mapSceneToView(pos)
+            # PyQtGraph coordinates after transpose: x is column, y is row
+            # We displayed data.T, so view coordinates map directly to data indices
+            x = int(mouse_point.x())
+            y = int(mouse_point.y())
+        else:
+            return
         
         if not (0 <= x < width and 0 <= y < height):
             self.cursor_label.setText("Outside image bounds.")
