@@ -28,7 +28,7 @@ class ImgReaderApp(QMainWindow):
 
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
-    INTENSITY_MAX_VALUE = 1000.0
+    INTENSITY_MAX_VALUE = 10.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -50,6 +50,16 @@ class ImgReaderApp(QMainWindow):
         self.file_dock = create_file_dock(self)
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
+
+        # Prefer the plot dock to be the prominent central area: resize docks
+        try:
+            # Make file dock narrow, plot dock take most horizontal space
+            self.resizeDocks([self.file_dock, self.plot_dock], [220, max(400, self.width() - 220)], Qt.Horizontal)
+            # Make view controls shorter vertically compared with plot area
+            self.resizeDocks([self.plot_dock, self.view_controls_dock], [max(400, self.height() - 160), 160], Qt.Vertical)
+        except Exception:
+            # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
+            pass
         
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
