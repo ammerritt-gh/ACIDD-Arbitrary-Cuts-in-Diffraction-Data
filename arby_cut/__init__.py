@@ -1,11 +1,11 @@
-"""
-Arby-Cut: Make arbitrary cuts in xy slices with binning.
+"""Arby-Cut package.
 
-This package provides tools for working with .img files using the fabio library,
-allowing users to view external and internal coordinates and read pixel values.
+Top-level convenience exports for the package. Domain-specific model code lives
+under the `arby_cut.models` package.
 """
 
 from .img_reader import ImgReader
 
 __version__ = "0.1.0"
 __all__ = ["ImgReader"]
+

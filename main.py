@@ -18,6 +18,10 @@ from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent
 
 from arby_cut import ImgReader
+from arby_cut.view_model import ImgReaderViewModel
+from arby_cut.views.file_dock import create_file_dock
+from arby_cut.views.plot_dock import create_plot_dock
+from arby_cut.views.view_controls_dock import create_view_controls_dock
 
 
 class ImgReaderApp(QMainWindow):
@@ -34,17 +38,11 @@ class ImgReaderApp(QMainWindow):
         self.setGeometry(100, 100, 1200, 900)
         self.setMinimumSize(800, 700)
         
-        self.reader: ImgReader | None = None
+        # ViewModel holds reader and presentation state
+        self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
         self.pixmap: QPixmap | None = None
         self.display_scale: float = 1.0
-        self.zoom_factor: float = 1.0
-        self.image_size: tuple[int, int] = (0, 0)
-        self.data_min: float | None = None
-        self.data_max: float | None = None
-        self.low_value: float = 0.0
-        self.high_value: float = 1.0
-        self.intensity_mode: str = "linear"
         self._slider_update_in_progress = False
         
         # Create central widget (empty, we use docks)
@@ -52,9 +50,9 @@ class ImgReaderApp(QMainWindow):
         self.setCentralWidget(central_widget)
         
         # Create dock widgets (store references)
-        self.file_dock = self._create_file_dock()
-        self.plot_dock = self._create_plot_dock()
-        self.view_controls_dock = self._create_view_controls_dock()
+        self.file_dock = create_file_dock(self)
+        self.plot_dock = create_plot_dock(self)
+        self.view_controls_dock = create_view_controls_dock(self)
         
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
@@ -252,24 +250,22 @@ class ImgReaderApp(QMainWindow):
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
-        self.zoom_factor *= 1.2
+        self.vm.zoom_in()
         self._update_zoom_display()
     
     def zoom_out(self) -> None:
         """Zoom out on the image."""
-        self.zoom_factor /= 1.2
-        if self.zoom_factor < 0.1:
-            self.zoom_factor = 0.1
+        self.vm.zoom_out()
         self._update_zoom_display()
     
     def zoom_reset(self) -> None:
         """Reset zoom to 100%."""
-        self.zoom_factor = 1.0
+        self.vm.zoom_reset()
         self._update_zoom_display()
     
     def _update_zoom_display(self) -> None:
         """Update the zoom label and refresh canvas."""
-        self.zoom_label.setText(f"{int(self.zoom_factor * 100)}%")
+        self.zoom_label.setText(f"{int(self.vm.zoom_factor * 100)}%")
         self._refresh_canvas()
     
     def on_canvas_wheel(self, event: QWheelEvent) -> None:
@@ -292,16 +288,18 @@ class ImgReaderApp(QMainWindow):
             return
         
         try:
-            if self.reader:
-                self.reader.close()
-            self.reader = ImgReader(filepath)
+            # delegate to ViewModel
+            self.vm.load_file(filepath)
             self.current_filepath = filepath
-            data = self.reader.get_data()
-            height, width = data.shape
+            data = self.vm.get_data()
+            width, height = self.vm.image_size
             self.status_label.setText(
                 f"Loaded file: {os.path.basename(filepath)} | Dimensions: {width} x {height} (width x height)"
             )
-            self._configure_intensity_controls(data)
+            # update UI controls from ViewModel state
+            self._update_slider_values(self.vm.low_value, self.vm.high_value)
+            self.low_slider.setEnabled(True)
+            self.high_slider.setEnabled(True)
             self._update_canvas(data)
             self.show_file_summary()
         except Exception as exc:
@@ -314,27 +312,17 @@ class ImgReaderApp(QMainWindow):
     
     def closeEvent(self, event) -> None:
         """Cleanup and close the application."""
-        if self.reader:
-            self.reader.close()
-            self.reader = None
+        self.vm.close()
         event.accept()
     
     def show_file_summary(self) -> None:
         """Populate the details panel with quick stats and header info."""
-        if not self.reader:
-            self.details_text.setPlainText("Reader not initialized.")
-            return
-        
         try:
-            data = self.reader.get_data()
-            height, width = data.shape
-            stats = {
-                "min": float(data.min()),
-                "max": float(data.max()),
-                "mean": float(data.mean()),
-            }
-            center_value = float(data[height // 2, width // 2])
-            header = self.reader.get_header()
+            data = self.vm.get_data()
+            width, height = self.vm.image_size
+            stats = self.vm.get_stats()
+            center_value = stats.get("center", 0.0)
+            header = self.vm.get_header()
         except Exception as exc:
             self.details_text.setPlainText(f"Unable to compute summary: {exc}")
             return
@@ -372,14 +360,10 @@ class ImgReaderApp(QMainWindow):
             self.display_scale = 1.0
             return
         
-        normalized, low_value, high_value = self._normalize_image(
-            data,
-            self.low_value,
-            self.high_value,
-            self.intensity_mode,
-        )
-        self.low_value = low_value
-        self.high_value = high_value
+        normalized, low_value, high_value = self.vm.get_normalized_image()
+        # synchronize ViewModel state back into UI controls
+        self.vm.low_value = low_value
+        self.vm.high_value = high_value
         self._update_intensity_labels(low_value, high_value)
         self._update_slider_values(low_value, high_value)
         
@@ -391,7 +375,7 @@ class ImgReaderApp(QMainWindow):
             self.MAX_DISPLAY_HEIGHT / height,
             1.0,
         )
-        scale = base_scale * self.zoom_factor
+        scale = base_scale * self.vm.zoom_factor
         display_width = max(1, int(width * scale))
         display_height = max(1, int(height * scale))
         
@@ -404,54 +388,22 @@ class ImgReaderApp(QMainWindow):
         self.pixmap = QPixmap.fromImage(qimage)
         self.canvas_label.setPixmap(self.pixmap)
         self.canvas_label.resize(display_width, display_height)
-        self.image_size = (width, height)
+        self.vm.image_size = (width, height)
         self.display_scale = scale if scale > 0 else 1.0
     
     def _configure_intensity_controls(self, data: np.ndarray) -> None:
-        finite_mask = np.isfinite(data)
-        finite_data = data[finite_mask]
-        if finite_data.size == 0:
-            data_min = 0.0
-            data_max = 1.0
-            auto_low = 0.0
-            auto_high = 1.0
-        else:
-            data_min = float(finite_data.min())
-            data_max = float(finite_data.max())
-            if data_min == data_max:
-                data_max = data_min + 1.0
-            auto_low = data_min
-            # Cap the auto_high to INTENSITY_MAX_VALUE for better slider usability
-            auto_high = min(data_max, self.INTENSITY_MAX_VALUE)
-        
-        # Always use data_min and data_max for the actual range
-        # This allows sliders to work properly even with large values
-        auto_low = max(data_min, min(auto_low, data_max - 1e-6))
-        auto_high = max(auto_low + 1e-6, min(auto_high, data_max))
-        
-        self.data_min = data_min
-        self.data_max = data_max
-        
-        # Convert to slider range (0-1000)
-        self.low_slider.setEnabled(True)
-        self.high_slider.setEnabled(True)
-        
-        self._slider_update_in_progress = True
-        self.low_value = auto_low
-        self.high_value = auto_high
-        self._update_slider_values(auto_low, auto_high)
-        self._slider_update_in_progress = False
+        # Delegated to ViewModel; keep this method for backward compatibility
+        self.vm.configure_intensity_controls(data)
     
     def _update_slider_values(self, low: float, high: float) -> None:
         """Update slider positions based on data values."""
-        if self.data_min is None or self.data_max is None:
+        if self.vm.data_min is None or self.vm.data_max is None:
             return
-        
         # Map data values to slider range (0-1000)
-        data_range = self.data_max - self.data_min
+        data_range = self.vm.data_max - self.vm.data_min
         if data_range > 0:
-            low_pos = int((low - self.data_min) / data_range * 1000)
-            high_pos = int((high - self.data_min) / data_range * 1000)
+            low_pos = int((low - self.vm.data_min) / data_range * 1000)
+            high_pos = int((high - self.vm.data_min) / data_range * 1000)
         else:
             low_pos = 0
             high_pos = 1000
@@ -465,11 +417,13 @@ class ImgReaderApp(QMainWindow):
     
     def on_canvas_motion(self, event) -> None:
         """Handle mouse movement over the canvas to show pixel info."""
-        if not self.reader or self.reader.data is None:
+        try:
+            data = self.vm.get_data()
+        except Exception:
             self.cursor_label.setText("Load an image to inspect pixels.")
             return
-        
-        width, height = self.image_size
+
+        width, height = self.vm.image_size
         if width == 0 or height == 0:
             return
         
@@ -482,12 +436,11 @@ class ImgReaderApp(QMainWindow):
             return
         
         try:
-            pixel_value = self.reader.get_pixel_value(x, y)
-            coords = self.reader.get_external_coordinates(x, y)
+            pixel_value, coords = self.vm.get_pixel_info(x, y)
         except Exception as exc:
             self.cursor_label.setText(f"Error reading pixel: {exc}")
             return
-        
+
         self.cursor_label.setText(
             "x={x}, y={y} | H={H:.3f}, K={K:.3f}, L={L:.3f} | value={val:.3f}".format(
                 x=x,
@@ -500,89 +453,88 @@ class ImgReaderApp(QMainWindow):
         )
     
     def _refresh_canvas(self) -> None:
-        if not self.reader:
-            return
+        # refresh using ViewModel; if no reader opened, nothing to do
         try:
-            data = self.reader.get_data()
+            data = self.vm.get_data()
         except Exception:
             return
         self._update_canvas(data)
     
     def on_low_slider_change(self, value: int) -> None:
-        if self._slider_update_in_progress or self.data_min is None or self.data_max is None:
+        if self._slider_update_in_progress or self.vm.data_min is None or self.vm.data_max is None:
             return
         
         self._slider_update_in_progress = True
         
         # Convert slider value (0-1000) to data value
-        data_range = self.data_max - self.data_min
-        val = self.data_min + (value / 1000.0) * data_range
-        
-        high = self.high_value
+        data_range = self.vm.data_max - self.vm.data_min
+        val = self.vm.data_min + (value / 1000.0) * data_range
+
+        high = self.vm.high_value
         if val >= high:
             val = high - 1e-6
-        val = max(self.data_min, min(val, self.data_max))
-        
-        self.low_value = val
+        val = max(self.vm.data_min, min(val, self.vm.data_max))
+
+        self.vm.low_value = val
         self.low_entry.setText(f"{val:.3g}")
         self._slider_update_in_progress = False
         self._refresh_canvas()
     
     def on_high_slider_change(self, value: int) -> None:
-        if self._slider_update_in_progress or self.data_min is None or self.data_max is None:
+        if self._slider_update_in_progress or self.vm.data_min is None or self.vm.data_max is None:
             return
         
         self._slider_update_in_progress = True
         
         # Convert slider value (0-1000) to data value
-        data_range = self.data_max - self.data_min
-        val = self.data_min + (value / 1000.0) * data_range
-        
-        low = self.low_value
+        data_range = self.vm.data_max - self.vm.data_min
+        val = self.vm.data_min + (value / 1000.0) * data_range
+
+        low = self.vm.low_value
         if val <= low:
             val = low + 1e-6
-        val = max(self.data_min, min(val, self.data_max))
-        
-        self.high_value = val
+        val = max(self.vm.data_min, min(val, self.vm.data_max))
+
+        self.vm.high_value = val
         self.high_entry.setText(f"{val:.3g}")
         self._slider_update_in_progress = False
         self._refresh_canvas()
     
     def on_intensity_mode_change(self) -> None:
         if self.linear_radio.isChecked():
-            self.intensity_mode = "linear"
+            self.vm.set_intensity_mode("linear")
         else:
-            self.intensity_mode = "log"
+            self.vm.set_intensity_mode("log")
         self._refresh_canvas()
     
     def on_low_entry_commit(self) -> None:
         try:
             value = float(self.low_entry.text().strip())
         except ValueError:
-            self.low_entry.setText(f"{self.low_value:.3g}")
+            self.low_entry.setText(f"{self.vm.low_value:.3g}")
             return
         
-        if self.data_min is not None and self.data_max is not None:
-            value = max(self.data_min, min(value, self.data_max))
-            if value >= self.high_value:
-                value = self.high_value - 1e-6
-            self.low_value = value
-            self._update_slider_values(self.low_value, self.high_value)
+        if self.vm.data_min is not None and self.vm.data_max is not None:
+            value = max(self.vm.data_min, min(value, self.vm.data_max))
+            if value >= self.vm.high_value:
+                value = self.vm.high_value - 1e-6
+            self.vm.low_value = value
+            self._update_slider_values(self.vm.low_value, self.vm.high_value)
             self._refresh_canvas()
     
     def on_high_entry_commit(self) -> None:
         try:
             value = float(self.high_entry.text().strip())
         except ValueError:
-            self.high_entry.setText(f"{self.high_value:.3g}")
+            self.high_entry.setText(f"{self.vm.high_value:.3g}")
             return
         
-        if self.data_min is not None and self.data_max is not None:
-            value = max(self.data_min, min(value, self.data_max))
-            if value <= self.low_value:
-                value = self.low_value + 1e-6
-            self.high_value = value
-            self._update_slider_values(self.low_value, self.high_value)
+        if self.vm.data_min is not None and self.vm.data_max is not None:
+            value = max(self.vm.data_min, min(value, self.vm.data_max))
+            if value <= self.vm.low_value:
+                value = self.vm.low_value + 1e-6
+            self.vm.high_value = value
+            self._update_slider_values(self.vm.low_value, self.vm.high_value)
             self._refresh_canvas()
     
     def _update_intensity_labels(self, low_value: float, high_value: float) -> None:
