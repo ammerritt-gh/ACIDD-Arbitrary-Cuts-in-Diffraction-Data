@@ -39,7 +39,7 @@ def create_plot_dock(parent) -> QDockWidget:
     parent.image_view = pg.ImageView()
     parent.image_view.ui.roiBtn.hide()  # Hide ROI button
     parent.image_view.ui.menuBtn.hide()  # Hide menu button
-    parent.image_view.setBackground('#111111')
+    parent.image_view.view.setBackgroundColor('#111111')
     
     # Get the PlotItem for custom mouse events
     parent.plot_item = parent.image_view.getView()
