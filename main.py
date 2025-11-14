@@ -1,169 +1,213 @@
 #!/usr/bin/env python3
-"""Interactive GUI launcher for the Arby-Cut ImgReader."""
+"""PySide6-based GUI launcher for the Arby-Cut ImgReader using QDockWidget."""
 
 from __future__ import annotations
 
 import os
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
-
+import sys
 import numpy as np
-from PIL import Image, ImageTk
+from PIL import Image
+from PIL import ImageQt
+
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
+    QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame
+)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap, QImage
 
 from arby_cut import ImgReader
 
 
-class ImgReaderApp:
-    """Tkinter interface providing image preview and hover-based pixel data."""
+class ImgReaderApp(QMainWindow):
+    """PySide6 interface providing image preview and hover-based pixel data."""
 
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
     INTENSITY_MAX_VALUE = 1000.0
 
-    def __init__(self, root: tk.Tk) -> None:
-        self.root = root
-        self.root.title("Arby-Cut Img Reader")
-        self.root.geometry("1100x840")
-        self.root.minsize(760, 640)
-
+    def __init__(self) -> None:
+        super().__init__()
+        
+        self.setWindowTitle("Arby-Cut Img Reader")
+        self.setGeometry(100, 100, 1200, 900)
+        self.setMinimumSize(800, 700)
+        
         self.reader: ImgReader | None = None
         self.current_filepath: str | None = None
-        self.photo_image: ImageTk.PhotoImage | None = None
-        self.canvas_image_id: int | None = None
+        self.pixmap: QPixmap | None = None
         self.display_scale: float = 1.0
         self.image_size: tuple[int, int] = (0, 0)
         self.data_min: float | None = None
         self.data_max: float | None = None
-        self.low_value_var = tk.DoubleVar(value=0.0)
-        self.high_value_var = tk.DoubleVar(value=1.0)
-        self.low_label_var = tk.StringVar(value="min")
-        self.high_label_var = tk.StringVar(value="max")
-        self.intensity_mode_var = tk.StringVar(value="linear")
+        self.low_value: float = 0.0
+        self.high_value: float = 1.0
+        self.intensity_mode: str = "linear"
         self._slider_update_in_progress = False
-
-        self.status_var = tk.StringVar(value="No file loaded. Click the button to select an .img file.")
-        self.cursor_var = tk.StringVar(value="Hover over the image to inspect pixels.")
-
-        container = ttk.Frame(self.root, padding=18)
-        container.pack(expand=True, fill=tk.BOTH)
-        container.columnconfigure(0, weight=1)
-        container.rowconfigure(2, weight=1)
-        container.rowconfigure(6, weight=1)
-
-        header = ttk.Frame(container)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        header.columnconfigure(1, weight=1)
-
-        title = ttk.Label(header, text="Arby-Cut Img Reader", font=("Segoe UI", 18, "bold"))
-        title.grid(row=0, column=0, sticky="w")
-
-        open_btn = ttk.Button(header, text="Load .img File", command=self.load_file)
-        open_btn.grid(row=0, column=1, sticky="e")
-
-        self.status_label = ttk.Label(container, textvariable=self.status_var, wraplength=900, anchor="w", justify="left")
-        self.status_label.grid(row=1, column=0, sticky="ew")
-
-        self.canvas = tk.Canvas(
-            container,
-            bg="#111111",
-            highlightthickness=1,
-            highlightbackground="#444444",
-            width=self.MAX_DISPLAY_WIDTH,
-            height=self.MAX_DISPLAY_HEIGHT,
-        )
-        self.canvas.grid(row=2, column=0, sticky="nsew", pady=(10, 8))
-        self.canvas.bind("<Motion>", self.on_canvas_motion)
-        self.canvas.bind("<Leave>", lambda _evt: self.cursor_var.set("Hover over the image to inspect pixels."))
-
-        intensity_frame = ttk.LabelFrame(container, text="Intensity Scaling")
-        intensity_frame.grid(row=3, column=0, sticky="ew", pady=(0, 10))
-
-        sliders = ttk.Frame(intensity_frame)
-        sliders.pack(fill=tk.X, pady=(4, 6))
-
-        low_row = ttk.Frame(sliders)
-        low_row.pack(fill=tk.X, pady=2)
-        ttk.Label(low_row, text="Min value:").pack(side=tk.LEFT)
-        self.low_scale = ttk.Scale(
-            low_row,
-            from_=0.0,
-            to=1.0,
-            variable=self.low_value_var,
-            command=self.on_low_slider_change,
-            state="disabled",
-        )
-        self.low_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
-        self.low_entry = ttk.Entry(low_row, textvariable=self.low_value_var, width=10, justify="right")
-        self.low_entry.pack(side=tk.LEFT, padx=(0, 8))
-        self.low_entry.bind("<Return>", self.on_low_entry_commit)
-        self.low_entry.bind("<FocusOut>", self.on_low_entry_commit)
-        ttk.Label(low_row, textvariable=self.low_label_var, width=18).pack(side=tk.LEFT)
-
-        high_row = ttk.Frame(sliders)
-        high_row.pack(fill=tk.X, pady=2)
-        ttk.Label(high_row, text="Max value:").pack(side=tk.LEFT)
-        self.high_scale = ttk.Scale(
-            high_row,
-            from_=0.0,
-            to=1.0,
-            variable=self.high_value_var,
-            command=self.on_high_slider_change,
-            state="disabled",
-        )
-        self.high_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
-        self.high_entry = ttk.Entry(high_row, textvariable=self.high_value_var, width=10, justify="right")
-        self.high_entry.pack(side=tk.LEFT, padx=(0, 8))
-        self.high_entry.bind("<Return>", self.on_high_entry_commit)
-        self.high_entry.bind("<FocusOut>", self.on_high_entry_commit)
-        ttk.Label(high_row, textvariable=self.high_label_var, width=18).pack(side=tk.LEFT)
-
-        mode_frame = ttk.Frame(intensity_frame)
-        mode_frame.pack(anchor=tk.W, pady=(4, 2))
-        ttk.Label(mode_frame, text="Scale:").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Radiobutton(
-            mode_frame,
-            text="Linear",
-            value="linear",
-            variable=self.intensity_mode_var,
-            command=self.on_intensity_mode_change,
-        ).pack(side=tk.LEFT)
-        ttk.Radiobutton(
-            mode_frame,
-            text="Log",
-            value="log",
-            variable=self.intensity_mode_var,
-            command=self.on_intensity_mode_change,
-        ).pack(side=tk.LEFT, padx=(6, 0))
-
-        info_frame = ttk.Frame(container)
-        info_frame.grid(row=4, column=0, sticky="ew", pady=(0, 8))
-        self.cursor_label = ttk.Label(info_frame, textvariable=self.cursor_var, font=("Consolas", 11))
-        self.cursor_label.pack(anchor="w")
-
-        ttk.Separator(container, orient=tk.HORIZONTAL).grid(row=5, column=0, sticky="ew", pady=6)
-
-        self.details = tk.Text(
-            container,
-            height=10,
-            wrap=tk.WORD,
-            state="disabled",
-            font=("Consolas", 10),
-        )
-        self.details.grid(row=6, column=0, sticky="nsew")
-
-        self._set_details("Load an image to see metadata, statistics, and interactively inspect pixels.")
-
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-
+        
+        # Create central widget (empty, we use docks)
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        
+        # Create dock widgets
+        self._create_file_dock()
+        self._create_plot_dock()
+        self._create_view_controls_dock()
+        
+        # Set initial dock layout
+        self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        
+    def _create_file_dock(self) -> None:
+        """Create dock for file loading and metadata."""
+        dock = QDockWidget("File Information", self)
+        dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        
+        widget = QWidget()
+        layout = QVBoxLayout()
+        
+        # Load button
+        load_btn = QPushButton("Load .img File")
+        load_btn.clicked.connect(self.load_file)
+        layout.addWidget(load_btn)
+        
+        # Status label
+        self.status_label = QLabel("No file loaded. Click the button to select an .img file.")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+        
+        # Separator
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFrameShadow(QFrame.Shadow.Sunken)
+        layout.addWidget(line)
+        
+        # Details text area
+        self.details_text = QTextEdit()
+        self.details_text.setReadOnly(True)
+        self.details_text.setPlainText("Load an image to see metadata, statistics, and interactively inspect pixels.")
+        layout.addWidget(self.details_text)
+        
+        widget.setLayout(layout)
+        dock.setWidget(widget)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        
+    def _create_plot_dock(self) -> None:
+        """Create dock for main plot display."""
+        dock = QDockWidget("Image Display", self)
+        dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        
+        widget = QWidget()
+        layout = QVBoxLayout()
+        
+        # Image canvas
+        self.canvas_label = QLabel()
+        self.canvas_label.setStyleSheet("QLabel { background-color: #111111; }")
+        self.canvas_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.canvas_label.setMinimumSize(self.MAX_DISPLAY_WIDTH, self.MAX_DISPLAY_HEIGHT)
+        self.canvas_label.setMouseTracking(True)
+        self.canvas_label.mouseMoveEvent = self.on_canvas_motion
+        layout.addWidget(self.canvas_label)
+        
+        # Cursor info label
+        self.cursor_label = QLabel("Hover over the image to inspect pixels.")
+        self.cursor_label.setStyleSheet("QLabel { font-family: 'Courier New', monospace; }")
+        layout.addWidget(self.cursor_label)
+        
+        widget.setLayout(layout)
+        dock.setWidget(widget)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        
+    def _create_view_controls_dock(self) -> None:
+        """Create dock for view controls (intensity scaling)."""
+        dock = QDockWidget("View Controls", self)
+        dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.BottomDockWidgetArea)
+        
+        widget = QWidget()
+        layout = QVBoxLayout()
+        
+        # Intensity scaling group
+        intensity_group = QGroupBox("Intensity Scaling")
+        intensity_layout = QVBoxLayout()
+        
+        # Min value slider
+        min_layout = QHBoxLayout()
+        min_layout.addWidget(QLabel("Min value:"))
+        self.low_slider = QSlider(Qt.Orientation.Horizontal)
+        self.low_slider.setMinimum(0)
+        self.low_slider.setMaximum(1000)
+        self.low_slider.setValue(0)
+        self.low_slider.setEnabled(False)
+        self.low_slider.valueChanged.connect(self.on_low_slider_change)
+        min_layout.addWidget(self.low_slider, 1)
+        self.low_entry = QLineEdit("0.0")
+        self.low_entry.setMaximumWidth(80)
+        self.low_entry.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.low_entry.returnPressed.connect(self.on_low_entry_commit)
+        self.low_entry.editingFinished.connect(self.on_low_entry_commit)
+        min_layout.addWidget(self.low_entry)
+        self.low_label = QLabel("min")
+        self.low_label.setMinimumWidth(100)
+        min_layout.addWidget(self.low_label)
+        intensity_layout.addLayout(min_layout)
+        
+        # Max value slider
+        max_layout = QHBoxLayout()
+        max_layout.addWidget(QLabel("Max value:"))
+        self.high_slider = QSlider(Qt.Orientation.Horizontal)
+        self.high_slider.setMinimum(0)
+        self.high_slider.setMaximum(1000)
+        self.high_slider.setValue(1000)
+        self.high_slider.setEnabled(False)
+        self.high_slider.valueChanged.connect(self.on_high_slider_change)
+        max_layout.addWidget(self.high_slider, 1)
+        self.high_entry = QLineEdit("1.0")
+        self.high_entry.setMaximumWidth(80)
+        self.high_entry.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.high_entry.returnPressed.connect(self.on_high_entry_commit)
+        self.high_entry.editingFinished.connect(self.on_high_entry_commit)
+        max_layout.addWidget(self.high_entry)
+        self.high_label = QLabel("max")
+        self.high_label.setMinimumWidth(100)
+        max_layout.addWidget(self.high_label)
+        intensity_layout.addLayout(max_layout)
+        
+        # Scale mode radio buttons
+        mode_layout = QHBoxLayout()
+        mode_layout.addWidget(QLabel("Scale:"))
+        self.scale_button_group = QButtonGroup()
+        self.linear_radio = QRadioButton("Linear")
+        self.linear_radio.setChecked(True)
+        self.linear_radio.toggled.connect(self.on_intensity_mode_change)
+        self.scale_button_group.addButton(self.linear_radio)
+        mode_layout.addWidget(self.linear_radio)
+        self.log_radio = QRadioButton("Log")
+        self.log_radio.toggled.connect(self.on_intensity_mode_change)
+        self.scale_button_group.addButton(self.log_radio)
+        mode_layout.addWidget(self.log_radio)
+        mode_layout.addStretch()
+        intensity_layout.addLayout(mode_layout)
+        
+        intensity_group.setLayout(intensity_layout)
+        layout.addWidget(intensity_group)
+        layout.addStretch()
+        
+        widget.setLayout(layout)
+        dock.setWidget(widget)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
+        
     def load_file(self) -> None:
         """Open a file dialog and load the selected .img file."""
-        filepath = filedialog.askopenfilename(
-            title="Select .img file",
-            filetypes=[("IMG files", "*.img"), ("All files", "*")]
+        filepath, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select .img file",
+            "",
+            "IMG files (*.img);;All files (*)"
         )
         if not filepath:
             return
-
+        
         try:
             if self.reader:
                 self.reader.close()
@@ -171,33 +215,33 @@ class ImgReaderApp:
             self.current_filepath = filepath
             data = self.reader.get_data()
             height, width = data.shape
-            self.status_var.set(
+            self.status_label.setText(
                 f"Loaded file: {os.path.basename(filepath)} | Dimensions: {width} x {height} (width x height)"
             )
             self._configure_intensity_controls(data)
             self._update_canvas(data)
             self.show_file_summary()
         except Exception as exc:
-            messagebox.showerror("Failed to load image", str(exc))
+            QMessageBox.critical(self, "Failed to load image", str(exc))
             if self.reader:
                 self.reader.close()
                 self.reader = None
             self.current_filepath = None
-            self._set_details("Unable to load file. Please select another .img file.")
-
-    def on_close(self) -> None:
+            self.details_text.setPlainText("Unable to load file. Please select another .img file.")
+    
+    def closeEvent(self, event) -> None:
         """Cleanup and close the application."""
         if self.reader:
             self.reader.close()
             self.reader = None
-        self.root.destroy()
-
+        event.accept()
+    
     def show_file_summary(self) -> None:
         """Populate the details panel with quick stats and header info."""
         if not self.reader:
-            self._set_details("Reader not initialized.")
+            self.details_text.setPlainText("Reader not initialized.")
             return
-
+        
         try:
             data = self.reader.get_data()
             height, width = data.shape
@@ -209,9 +253,9 @@ class ImgReaderApp:
             center_value = float(data[height // 2, width // 2])
             header = self.reader.get_header()
         except Exception as exc:
-            self._set_details(f"Unable to compute summary: {exc}")
+            self.details_text.setPlainText(f"Unable to compute summary: {exc}")
             return
-
+        
         header_lines = []
         if header:
             for key in list(header.keys())[:8]:
@@ -219,9 +263,9 @@ class ImgReaderApp:
                 header_lines.append(f"  {key}: {value}")
         else:
             header_lines.append("  <no metadata in header>")
-
+        
         filepath_display = self.current_filepath or "<unknown file>"
-
+        
         summary = (
             f"File: {filepath_display}\n"
             f"Shape: {width} x {height} (width x height)\n"
@@ -233,34 +277,29 @@ class ImgReaderApp:
             f"Header preview (first {len(header_lines)} entries):\n"
             + "\n".join(header_lines)
         )
-
-        self._set_details(summary)
-
-    def _set_details(self, text: str) -> None:
-        """Utility to update the read-only details Text widget."""
-        self.details.configure(state="normal")
-        self.details.delete("1.0", tk.END)
-        self.details.insert(tk.END, text)
-        self.details.configure(state="disabled")
-
+        
+        self.details_text.setPlainText(summary)
+    
     def _update_canvas(self, data: np.ndarray) -> None:
-        """Render the image data onto the Tkinter canvas."""
+        """Render the image data onto the canvas."""
         if data.size == 0:
-            self.canvas.delete("all")
-            self.photo_image = None
+            self.canvas_label.clear()
+            self.pixmap = None
             self.image_size = (0, 0)
             self.display_scale = 1.0
             return
-
+        
         normalized, low_value, high_value = self._normalize_image(
             data,
-            self.low_value_var.get(),
-            self.high_value_var.get(),
-            self.intensity_mode_var.get(),
+            self.low_value,
+            self.high_value,
+            self.intensity_mode,
         )
-        self.low_value_var.set(low_value)
-        self.high_value_var.set(high_value)
+        self.low_value = low_value
+        self.high_value = high_value
         self._update_intensity_labels(low_value, high_value)
+        self._update_slider_values(low_value, high_value)
+        
         height, width = normalized.shape
         scale = min(
             self.MAX_DISPLAY_WIDTH / width,
@@ -269,19 +308,18 @@ class ImgReaderApp:
         )
         display_width = max(1, int(width * scale))
         display_height = max(1, int(height * scale))
-
+        
         image = Image.fromarray(normalized, mode="L")
         if scale != 1.0:
             image = image.resize((display_width, display_height), Image.Resampling.BILINEAR)
-
-        photo = ImageTk.PhotoImage(image)
-        self.canvas.configure(width=display_width, height=display_height)
-        self.canvas.delete("all")
-        self.canvas_image_id = self.canvas.create_image(0, 0, anchor="nw", image=photo)
-        self.photo_image = photo  # Keep reference to avoid GC
+        
+        # Convert PIL Image to QPixmap
+        qimage = ImageQt.toqimage(image)
+        self.pixmap = QPixmap.fromImage(qimage)
+        self.canvas_label.setPixmap(self.pixmap)
         self.image_size = (width, height)
         self.display_scale = scale if scale > 0 else 1.0
-
+    
     def _configure_intensity_controls(self, data: np.ndarray) -> None:
         finite_mask = np.isfinite(data)
         finite_data = data[finite_mask]
@@ -297,53 +335,75 @@ class ImgReaderApp:
                 data_max = data_min + 1.0
             auto_low = data_min
             auto_high = min(data_max, self.INTENSITY_MAX_VALUE)
-
+        
         slider_max = self.INTENSITY_MAX_VALUE
         if data_min >= slider_max:
             slider_max = data_min + 1.0
         slider_min = min(data_min, slider_max - 1e-6)
-
+        
         auto_low = max(data_min, min(auto_low, data_max - 1e-6))
         auto_high = max(auto_low + 1e-6, min(auto_high, data_max))
-
+        
         self.data_min = data_min
         self.data_max = data_max
-
-        for scale in (self.low_scale, self.high_scale):
-            scale.configure(from_=slider_min, to=slider_max)
-            scale.state(["!disabled"])
-
+        
+        # Convert to slider range (0-1000)
+        self.low_slider.setEnabled(True)
+        self.high_slider.setEnabled(True)
+        
         self._slider_update_in_progress = True
-        self.low_value_var.set(auto_low)
-        self.high_value_var.set(auto_high)
+        self.low_value = auto_low
+        self.high_value = auto_high
+        self._update_slider_values(auto_low, auto_high)
         self._slider_update_in_progress = False
-
-    def on_canvas_motion(self, event: tk.Event) -> None:
+    
+    def _update_slider_values(self, low: float, high: float) -> None:
+        """Update slider positions based on data values."""
+        if self.data_min is None or self.data_max is None:
+            return
+        
+        # Map data values to slider range (0-1000)
+        data_range = self.data_max - self.data_min
+        if data_range > 0:
+            low_pos = int((low - self.data_min) / data_range * 1000)
+            high_pos = int((high - self.data_min) / data_range * 1000)
+        else:
+            low_pos = 0
+            high_pos = 1000
+        
+        self._slider_update_in_progress = True
+        self.low_slider.setValue(low_pos)
+        self.high_slider.setValue(high_pos)
+        self.low_entry.setText(f"{low:.3g}")
+        self.high_entry.setText(f"{high:.3g}")
+        self._slider_update_in_progress = False
+    
+    def on_canvas_motion(self, event) -> None:
         """Handle mouse movement over the canvas to show pixel info."""
         if not self.reader or self.reader.data is None:
-            self.cursor_var.set("Load an image to inspect pixels.")
+            self.cursor_label.setText("Load an image to inspect pixels.")
             return
-
+        
         width, height = self.image_size
         if width == 0 or height == 0:
             return
-
+        
         scale = self.display_scale if self.display_scale else 1.0
-        x = int(event.x / scale)
-        y = int(event.y / scale)
-
+        x = int(event.pos().x() / scale)
+        y = int(event.pos().y() / scale)
+        
         if not (0 <= x < width and 0 <= y < height):
-            self.cursor_var.set("Outside image bounds.")
+            self.cursor_label.setText("Outside image bounds.")
             return
-
+        
         try:
             pixel_value = self.reader.get_pixel_value(x, y)
             coords = self.reader.get_external_coordinates(x, y)
         except Exception as exc:
-            self.cursor_var.set(f"Error reading pixel: {exc}")
+            self.cursor_label.setText(f"Error reading pixel: {exc}")
             return
-
-        self.cursor_var.set(
+        
+        self.cursor_label.setText(
             "x={x}, y={y} | H={H:.3f}, K={K:.3f}, L={L:.3f} | value={val:.3f}".format(
                 x=x,
                 y=y,
@@ -353,7 +413,7 @@ class ImgReaderApp:
                 val=pixel_value,
             )
         )
-
+    
     def _refresh_canvas(self) -> None:
         if not self.reader:
             return
@@ -362,67 +422,88 @@ class ImgReaderApp:
         except Exception:
             return
         self._update_canvas(data)
-
-    def on_low_slider_change(self, value: str) -> None:
-        if self._slider_update_in_progress:
+    
+    def on_low_slider_change(self, value: int) -> None:
+        if self._slider_update_in_progress or self.data_min is None or self.data_max is None:
             return
+        
         self._slider_update_in_progress = True
-        try:
-            val = float(value)
-        except ValueError:
-            val = self.low_value_var.get()
-        high = self.high_value_var.get()
+        
+        # Convert slider value (0-1000) to data value
+        data_range = self.data_max - self.data_min
+        val = self.data_min + (value / 1000.0) * data_range
+        
+        high = self.high_value
         if val >= high:
             val = high - 1e-6
-        if self.data_min is not None and self.data_max is not None:
-            val = max(self.data_min, min(val, self.data_max))
-        self.low_value_var.set(val)
+        val = max(self.data_min, min(val, self.data_max))
+        
+        self.low_value = val
+        self.low_entry.setText(f"{val:.3g}")
         self._slider_update_in_progress = False
         self._refresh_canvas()
-
-    def on_high_slider_change(self, value: str) -> None:
-        if self._slider_update_in_progress:
+    
+    def on_high_slider_change(self, value: int) -> None:
+        if self._slider_update_in_progress or self.data_min is None or self.data_max is None:
             return
+        
         self._slider_update_in_progress = True
-        try:
-            val = float(value)
-        except ValueError:
-            val = self.high_value_var.get()
-        low = self.low_value_var.get()
+        
+        # Convert slider value (0-1000) to data value
+        data_range = self.data_max - self.data_min
+        val = self.data_min + (value / 1000.0) * data_range
+        
+        low = self.low_value
         if val <= low:
             val = low + 1e-6
-        if self.data_min is not None and self.data_max is not None:
-            val = max(self.data_min, min(val, self.data_max))
-        self.high_value_var.set(val)
+        val = max(self.data_min, min(val, self.data_max))
+        
+        self.high_value = val
+        self.high_entry.setText(f"{val:.3g}")
         self._slider_update_in_progress = False
         self._refresh_canvas()
-
+    
     def on_intensity_mode_change(self) -> None:
-        self._refresh_canvas()
-
-    def on_low_entry_commit(self, _event: tk.Event | None = None) -> None:
-        self._handle_entry_submission(is_low=True)
-
-    def on_high_entry_commit(self, _event: tk.Event | None = None) -> None:
-        self._handle_entry_submission(is_low=False)
-
-    def _handle_entry_submission(self, *, is_low: bool) -> None:
-        entry = self.low_entry if is_low else self.high_entry
-        var = self.low_value_var if is_low else self.high_value_var
-        try:
-            value = float(entry.get().strip())
-        except ValueError:
-            var.set(var.get())
-            return
-        if is_low:
-            self.on_low_slider_change(str(value))
+        if self.linear_radio.isChecked():
+            self.intensity_mode = "linear"
         else:
-            self.on_high_slider_change(str(value))
-
+            self.intensity_mode = "log"
+        self._refresh_canvas()
+    
+    def on_low_entry_commit(self) -> None:
+        try:
+            value = float(self.low_entry.text().strip())
+        except ValueError:
+            self.low_entry.setText(f"{self.low_value:.3g}")
+            return
+        
+        if self.data_min is not None and self.data_max is not None:
+            value = max(self.data_min, min(value, self.data_max))
+            if value >= self.high_value:
+                value = self.high_value - 1e-6
+            self.low_value = value
+            self._update_slider_values(self.low_value, self.high_value)
+            self._refresh_canvas()
+    
+    def on_high_entry_commit(self) -> None:
+        try:
+            value = float(self.high_entry.text().strip())
+        except ValueError:
+            self.high_entry.setText(f"{self.high_value:.3g}")
+            return
+        
+        if self.data_min is not None and self.data_max is not None:
+            value = max(self.data_min, min(value, self.data_max))
+            if value <= self.low_value:
+                value = self.low_value + 1e-6
+            self.high_value = value
+            self._update_slider_values(self.low_value, self.high_value)
+            self._refresh_canvas()
+    
     def _update_intensity_labels(self, low_value: float, high_value: float) -> None:
-        self.low_label_var.set(f"{low_value:.3g}")
-        self.high_label_var.set(f"{high_value:.3g}")
-
+        self.low_label.setText(f"{low_value:.3g}")
+        self.high_label.setText(f"{high_value:.3g}")
+    
     @staticmethod
     def _normalize_image(
         data: np.ndarray,
@@ -434,18 +515,18 @@ class ImgReaderApp:
         finite_mask = np.isfinite(data)
         if not finite_mask.any():
             return np.zeros_like(data, dtype=np.uint8), 0.0, 0.0
-
+        
         finite_data = data[finite_mask].astype(np.float64, copy=False)
         data_min = float(finite_data.min())
         data_max = float(finite_data.max())
         clamped_low = max(data_min, min(low_value, data_max))
         clamped_high = max(clamped_low + 1e-6, min(high_value, data_max))
-
+        
         if clamped_high == clamped_low:
             normalized = np.zeros_like(data, dtype=np.float32)
         else:
             normalized = (data - clamped_low) / (clamped_high - clamped_low)
-
+        
         normalized = np.clip(normalized, 0.0, 1.0)
         if mode == "log":
             normalized = np.log10(1.0 + 9.0 * normalized) / np.log10(10.0)
@@ -454,10 +535,11 @@ class ImgReaderApp:
 
 
 def main() -> None:
-    """Entrypoint that launches the Tkinter application."""
-    root = tk.Tk()
-    app = ImgReaderApp(root)
-    root.mainloop()
+    """Entrypoint that launches the PySide6 application."""
+    app = QApplication(sys.argv)
+    window = ImgReaderApp()
+    window.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

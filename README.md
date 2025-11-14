@@ -84,7 +84,7 @@ python example_usage.py path/to/your/file.img 100 150
 
 ### GUI Launcher
 
-Start a minimal Tkinter interface that provides a button for loading `.img`
+Start a PySide6 interface with dockable panels for loading `.img`
 files via the standard file dialog:
 
 ```bash
@@ -94,10 +94,12 @@ python main.py
 Once running, click **Load .img File** to open a dialog, choose a file, and the
 window will display:
 
-- A grayscale preview of the image (auto-scaled to fit the window)
+- A grayscale preview of the image (auto-scaled to fit the window) in a dockable panel
 - Live coordinate readouts as you move the mouse (x/y, H/K/L, and pixel value)
-- Image dimensions, pixel statistics (min/max/mean/center), and a header preview
-- Min/Max intensity sliders (actual pixel values) plus a linear/log display toggle
+- Image dimensions, pixel statistics (min/max/mean/center), and a header preview in a dockable file information panel
+- Min/Max intensity sliders (actual pixel values) plus a linear/log display toggle in a dockable view controls panel
+
+The interface uses QDockWidget, allowing you to rearrange, float, and resize panels as needed.
 
 ## Troubleshooting
 
