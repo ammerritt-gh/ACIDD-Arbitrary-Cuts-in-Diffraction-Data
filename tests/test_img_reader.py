@@ -220,7 +220,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         mock_image.header = {}
         mock_fabio_open.return_value = mock_image
         
-        reader = ImgReader("test.img")
+        reader = ImgReader("test.img", pixel_converter=None)
         coords = reader.get_external_coordinates(50, 30)
         
         self.assertIn('H', coords)
@@ -244,12 +244,31 @@ class TestImgReaderCoordinates(unittest.TestCase):
         }
         mock_fabio_open.return_value = mock_image
         
-        reader = ImgReader("test.img")
+        reader = ImgReader("test.img", pixel_converter=None)
         coords = reader.get_external_coordinates(10, 5)
         
         self.assertAlmostEqual(coords['H'], 2.0, places=5)  # 1.0 + 10*0.1
         self.assertAlmostEqual(coords['K'], 3.0, places=5)  # 2.0 + 5*0.2
         self.assertEqual(coords['L'], 3.0)
+
+    @patch('arby_cut.img_reader.fabio.open')
+    def test_get_external_coordinates_uses_converter(self, mock_fabio_open):
+        """Pixel converter should override fallback mapping when available."""
+        mock_image = Mock()
+        mock_image.data = np.zeros((20, 20))
+        mock_image.header = {}
+        mock_fabio_open.return_value = mock_image
+
+        class DummyConverter:
+            def pixel_to_hkl(self, x, y):
+                return (x * 0.1, y * -0.2, 1.5)
+
+        reader = ImgReader("test.img", pixel_converter=DummyConverter())
+        coords = reader.get_external_coordinates(4, 6)
+
+        self.assertAlmostEqual(coords['H'], 0.4)
+        self.assertAlmostEqual(coords['K'], -1.2)
+        self.assertAlmostEqual(coords['L'], 1.5)
     
     @patch('arby_cut.img_reader.fabio.open')
     def test_get_external_coordinates_out_of_bounds(self, mock_fabio_open):

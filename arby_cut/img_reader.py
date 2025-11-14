@@ -6,9 +6,11 @@ internal (x, y) coordinates and external (H, K, L) coordinates for pixels,
 as well as read pixel values.
 """
 
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional, Tuple, Dict, Any, cast
 
 import numpy as np
+
+from .pixel_converter import PixelConverter, PixelConverterError, get_default_converter
 
 try:
     import fabio
@@ -22,6 +24,9 @@ except ModuleNotFoundError as exc:
 # avoid requiring a GUI when the dialog is not used.
 
 
+_USE_DEFAULT_CONVERTER = object()
+
+
 class ImgReader:
     """
     Reader class for .img files using fabio library.
@@ -33,17 +38,28 @@ class ImgReader:
     - Read pixel values at specific coordinates
     """
     
-    def __init__(self, filepath: Optional[str] = None):
+    def __init__(
+        self,
+        filepath: Optional[str] = None,
+        pixel_converter: Optional[PixelConverter] | object = _USE_DEFAULT_CONVERTER,
+    ):
         """
         Initialize the ImgReader.
         
         Args:
             filepath: Optional path to an .img file to open immediately
+            pixel_converter: Optional converter that provides pixel → HKL mappings.
+                Pass None to disable the conversion and fall back to header heuristics.
         """
         self.filepath = None
         self.image = None
         self.data = None
         self.header = None
+        if pixel_converter is _USE_DEFAULT_CONVERTER:
+            resolved_converter: Optional[PixelConverter] = get_default_converter()
+        else:
+            resolved_converter = cast(Optional[PixelConverter], pixel_converter)
+        self.pixel_converter: Optional[PixelConverter] = resolved_converter
         
         if filepath:
             self.open(filepath)
@@ -174,10 +190,21 @@ class ImgReader:
         if not (0 <= x < width and 0 <= y < height):
             raise IndexError(f"Coordinates ({x}, {y}) are out of bounds for image of shape {self.data.shape}")
         
+        # Prefer calibrated converter if available, otherwise fall back to
+        # the basic header-derived mapping used previously.
+        if self.pixel_converter is not None:
+            try:
+                h, k, l = self.pixel_converter.pixel_to_hkl(x, y)
+                return {'H': float(h), 'K': float(k), 'L': float(l)}
+            except PixelConverterError:
+                pass
+            except Exception:
+                pass
+
         # Try to extract coordinate transformation parameters from header
         # This is a basic implementation - actual transformation depends on
         # the specific instrument and experimental setup
-        
+
         # Default simple mapping (can be customized based on header info)
         h = float(x)
         k = float(y)

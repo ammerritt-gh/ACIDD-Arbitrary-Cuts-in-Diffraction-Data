@@ -18,6 +18,7 @@ class ImgReaderApp:
 
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
+    INTENSITY_MAX_VALUE = 1000.0
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -92,6 +93,10 @@ class ImgReaderApp:
             state="disabled",
         )
         self.low_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self.low_entry = ttk.Entry(low_row, textvariable=self.low_value_var, width=10, justify="right")
+        self.low_entry.pack(side=tk.LEFT, padx=(0, 8))
+        self.low_entry.bind("<Return>", self.on_low_entry_commit)
+        self.low_entry.bind("<FocusOut>", self.on_low_entry_commit)
         ttk.Label(low_row, textvariable=self.low_label_var, width=18).pack(side=tk.LEFT)
 
         high_row = ttk.Frame(sliders)
@@ -106,6 +111,10 @@ class ImgReaderApp:
             state="disabled",
         )
         self.high_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self.high_entry = ttk.Entry(high_row, textvariable=self.high_value_var, width=10, justify="right")
+        self.high_entry.pack(side=tk.LEFT, padx=(0, 8))
+        self.high_entry.bind("<Return>", self.on_high_entry_commit)
+        self.high_entry.bind("<FocusOut>", self.on_high_entry_commit)
         ttk.Label(high_row, textvariable=self.high_label_var, width=18).pack(side=tk.LEFT)
 
         mode_frame = ttk.Frame(intensity_frame)
@@ -286,8 +295,13 @@ class ImgReaderApp:
             data_max = float(finite_data.max())
             if data_min == data_max:
                 data_max = data_min + 1.0
-            auto_low = float(np.percentile(finite_data, 2))
-            auto_high = float(np.percentile(finite_data, 98))
+            auto_low = data_min
+            auto_high = min(data_max, self.INTENSITY_MAX_VALUE)
+
+        slider_max = self.INTENSITY_MAX_VALUE
+        if data_min >= slider_max:
+            slider_max = data_min + 1.0
+        slider_min = min(data_min, slider_max - 1e-6)
 
         auto_low = max(data_min, min(auto_low, data_max - 1e-6))
         auto_high = max(auto_low + 1e-6, min(auto_high, data_max))
@@ -296,7 +310,7 @@ class ImgReaderApp:
         self.data_max = data_max
 
         for scale in (self.low_scale, self.high_scale):
-            scale.configure(from_=data_min, to=data_max)
+            scale.configure(from_=slider_min, to=slider_max)
             scale.state(["!disabled"])
 
         self._slider_update_in_progress = True
@@ -385,6 +399,25 @@ class ImgReaderApp:
 
     def on_intensity_mode_change(self) -> None:
         self._refresh_canvas()
+
+    def on_low_entry_commit(self, _event: tk.Event | None = None) -> None:
+        self._handle_entry_submission(is_low=True)
+
+    def on_high_entry_commit(self, _event: tk.Event | None = None) -> None:
+        self._handle_entry_submission(is_low=False)
+
+    def _handle_entry_submission(self, *, is_low: bool) -> None:
+        entry = self.low_entry if is_low else self.high_entry
+        var = self.low_value_var if is_low else self.high_value_var
+        try:
+            value = float(entry.get().strip())
+        except ValueError:
+            var.set(var.get())
+            return
+        if is_low:
+            self.on_low_slider_change(str(value))
+        else:
+            self.on_high_slider_change(str(value))
 
     def _update_intensity_labels(self, low_value: float, high_value: float) -> None:
         self.low_label_var.set(f"{low_value:.3g}")
