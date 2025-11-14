@@ -22,7 +22,7 @@ def create_view_controls_dock(parent) -> QDockWidget:
     min_layout.addWidget(QLabel("Min value:"))
     parent.low_slider = QSlider(Qt.Orientation.Horizontal)
     parent.low_slider.setMinimum(0)
-    parent.low_slider.setMaximum(1000)
+    parent.low_slider.setMaximum(20)
     parent.low_slider.setValue(0)
     parent.low_slider.setEnabled(False)
     parent.low_slider.valueChanged.connect(parent.on_low_slider_change)
