@@ -245,9 +245,10 @@ class ImgReaderApp(QMainWindow):
         # Get mouse position in scene coordinates
         if hasattr(self, 'image_view'):
             mouse_point = self.image_view.getView().mapSceneToView(pos)
-            # Note: PyQtGraph uses transposed coordinates, so we swap x and y
-            x = int(mouse_point.y())
-            y = int(mouse_point.x())
+            # PyQtGraph coordinates after transpose: x is column, y is row
+            # We displayed data.T, so view coordinates map directly to data indices
+            x = int(mouse_point.x())
+            y = int(mouse_point.y())
         else:
             return
         
