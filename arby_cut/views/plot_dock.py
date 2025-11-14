@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea
 )
 from PySide6.QtCore import Qt
+import pyqtgraph as pg
 
 
 def create_plot_dock(parent) -> QDockWidget:
@@ -34,19 +35,20 @@ def create_plot_dock(parent) -> QDockWidget:
     zoom_layout.addStretch()
     layout.addLayout(zoom_layout)
 
-    scroll_area = QScrollArea()
-    scroll_area.setWidgetResizable(False)
-    scroll_area.setStyleSheet("QScrollArea { background-color: #111111; }")
-
-    parent.canvas_label = QLabel()
-    parent.canvas_label.setStyleSheet("QLabel { background-color: #111111; }")
-    parent.canvas_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    parent.canvas_label.setMouseTracking(True)
-    parent.canvas_label.mouseMoveEvent = parent.on_canvas_motion
-    parent.canvas_label.wheelEvent = parent.on_canvas_wheel
-
-    scroll_area.setWidget(parent.canvas_label)
-    layout.addWidget(scroll_area)
+    # Create PyQtGraph ImageView for heatmap display
+    parent.image_view = pg.ImageView()
+    parent.image_view.ui.roiBtn.hide()  # Hide ROI button
+    parent.image_view.ui.menuBtn.hide()  # Hide menu button
+    parent.image_view.setBackground('#111111')
+    
+    # Get the PlotItem for custom mouse events
+    parent.plot_item = parent.image_view.getView()
+    parent.image_item = parent.image_view.getImageItem()
+    
+    # Connect mouse events
+    parent.image_view.scene.sigMouseMoved.connect(parent.on_canvas_motion)
+    
+    layout.addWidget(parent.image_view)
 
     parent.cursor_label = QLabel("Hover over the image to inspect pixels.")
     parent.cursor_label.setStyleSheet("QLabel { font-family: 'Courier New', monospace; }")
