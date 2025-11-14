@@ -21,6 +21,7 @@ from arby_cut.view_model import ImgReaderViewModel
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
+from arby_cut.views.cuts_dock import CutsDock
 
 
 class ImgReaderApp(QMainWindow):
@@ -42,6 +43,12 @@ class ImgReaderApp(QMainWindow):
         self.current_filepath: str | None = None
         self._slider_update_in_progress = False
         
+        # Cut state
+        self.cut_mode_active = False
+        self.cut_markers = []  # List of marker items
+        self.cut_line = None  # Line connecting the markers
+        self.current_cut_coords = None  # (x1, y1, x2, y2) for the active cut
+        
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -50,6 +57,7 @@ class ImgReaderApp(QMainWindow):
         self.file_dock = create_file_dock(self)
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
+        self.cuts_dock = CutsDock(self)
 
         # Prefer the plot dock to be the prominent central area: resize docks
         try:
@@ -61,12 +69,26 @@ class ImgReaderApp(QMainWindow):
             # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
             pass
         
+        # Add cuts dock to the right area
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
+        
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         
+        # Wire up cuts dock signals
+        self._connect_cuts_signals()
+        
         # Create menu bar for restoring docks
         self._create_menu_bar()
+    
+    def _connect_cuts_signals(self) -> None:
+        """Connect signals from the cuts dock."""
+        self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
+        self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
+        self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
+        self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
+        self.cuts_dock.cut_selected.connect(self._on_cut_selected)
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -79,6 +101,7 @@ class ImgReaderApp(QMainWindow):
         view_menu.addAction(self.file_dock.toggleViewAction())
         view_menu.addAction(self.plot_dock.toggleViewAction())
         view_menu.addAction(self.view_controls_dock.toggleViewAction())
+        view_menu.addAction(self.cuts_dock.toggleViewAction())
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
@@ -371,6 +394,190 @@ class ImgReaderApp(QMainWindow):
     def _update_intensity_labels(self, low_value: float, high_value: float) -> None:
         self.low_label.setText(f"{low_value:.3g}")
         self.high_label.setText(f"{high_value:.3g}")
+    
+    # --- Cut handling methods ---
+    
+    def _on_make_cut_clicked(self) -> None:
+        """Handle the 'Make Cut' button click."""
+        if not self.vm.model.is_open():
+            QMessageBox.warning(self, "No Image", "Please load an image first.")
+            return
+        
+        # Toggle cut mode
+        self.cut_mode_active = not self.cut_mode_active
+        
+        if self.cut_mode_active:
+            # Clear previous markers
+            self._clear_cut_markers()
+            self.cuts_dock.make_cut_btn.setText("Cancel Cut")
+            self.status_label.setText("Click to place first marker, then click again for second marker")
+            
+            # Connect click handler for placing markers
+            if not hasattr(self.image_view.scene, '_cut_click_connected'):
+                self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
+                self.image_view.scene._cut_click_connected = True
+        else:
+            self._clear_cut_markers()
+            self.cuts_dock.make_cut_btn.setText("Make Cut")
+            self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+    
+    def _on_plot_clicked_for_cut(self, event) -> None:
+        """Handle plot clicks when in cut mode."""
+        if not self.cut_mode_active:
+            return
+        
+        # Get click position in data coordinates
+        pos = event.scenePos()
+        mouse_point = self.image_view.getView().mapSceneToView(pos)
+        x = float(mouse_point.x())
+        y = float(mouse_point.y())
+        
+        # Check if click is within image bounds
+        width, height = self.vm.image_size
+        if not (0 <= x < width and 0 <= y < height):
+            return
+        
+        # Add marker at click position
+        marker = pg.ScatterPlotItem(
+            pos=[[x, y]],
+            size=10,
+            pen=pg.mkPen('r', width=2),
+            brush=pg.mkBrush(255, 0, 0, 120),
+            symbol='o'
+        )
+        self.image_view.addItem(marker)
+        self.cut_markers.append((x, y, marker))
+        
+        # If we have two markers, create the cut
+        if len(self.cut_markers) == 2:
+            self._create_cut_from_markers()
+    
+    def _create_cut_from_markers(self) -> None:
+        """Create and compute a cut from the two placed markers."""
+        if len(self.cut_markers) != 2:
+            return
+        
+        x1, y1, _ = self.cut_markers[0]
+        x2, y2, _ = self.cut_markers[1]
+        
+        # Draw line between markers
+        self.cut_line = pg.PlotDataItem(
+            [x1, x2], [y1, y2],
+            pen=pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        )
+        self.image_view.addItem(self.cut_line)
+        
+        # Store current cut coordinates
+        self.current_cut_coords = (x1, y1, x2, y2)
+        
+        # Compute and display the cut
+        self._compute_and_display_cut()
+        
+        # Exit cut mode
+        self.cut_mode_active = False
+        self.cuts_dock.make_cut_btn.setText("Make Cut")
+        
+        # Add to cuts list
+        cut_name = f"Cut {self.cuts_dock.cuts_list.count() + 1}"
+        cut_data = {
+            'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+            'bin_size': self.cuts_dock.get_bin_size(),
+            'step_size': self.cuts_dock.get_step_size()
+        }
+        self.cuts_dock.add_cut_to_list(cut_name, cut_data)
+        
+        self.status_label.setText(f"Cut created: {cut_name}")
+    
+    def _compute_and_display_cut(self) -> None:
+        """Compute the cut profile and update the display."""
+        if self.current_cut_coords is None:
+            return
+        
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_size = self.cuts_dock.get_bin_size()
+        step_size = self.cuts_dock.get_step_size()
+        
+        # Compute cut using ViewModel
+        bin_numbers, intensities = self.vm.compute_cut(
+            x1, y1, x2, y2, bin_size, step_size
+        )
+        
+        # Update the cut plot
+        self.cuts_dock.update_cut_plot(bin_numbers, intensities)
+    
+    def _clear_cut_markers(self) -> None:
+        """Remove all cut markers and lines from the plot."""
+        for _, _, marker in self.cut_markers:
+            self.image_view.removeItem(marker)
+        self.cut_markers.clear()
+        
+        if self.cut_line is not None:
+            self.image_view.removeItem(self.cut_line)
+            self.cut_line = None
+    
+    def _on_delete_cut_clicked(self) -> None:
+        """Handle deletion of the selected cut."""
+        cut_data = self.cuts_dock.get_current_cut_data()
+        if cut_data is None:
+            return
+        
+        # Remove from list
+        self.cuts_dock.remove_current_cut()
+        
+        # Clear markers and plot if this was the active cut
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.cuts_dock.update_cut_plot(np.array([]), np.array([]))
+        
+        self.status_label.setText("Cut deleted")
+    
+    def _on_bin_size_changed(self, value: float) -> None:
+        """Handle bin size change."""
+        if self.current_cut_coords is not None:
+            self._compute_and_display_cut()
+    
+    def _on_step_size_changed(self, value: float) -> None:
+        """Handle step size change."""
+        if self.current_cut_coords is not None:
+            self._compute_and_display_cut()
+    
+    def _on_cut_selected(self, index: int) -> None:
+        """Handle selection of a cut from the list."""
+        cut_data = self.cuts_dock.get_current_cut_data()
+        if cut_data is None:
+            return
+        
+        # Clear existing markers
+        self._clear_cut_markers()
+        
+        # Restore cut coordinates
+        x1 = cut_data['x1']
+        y1 = cut_data['y1']
+        x2 = cut_data['x2']
+        y2 = cut_data['y2']
+        
+        # Recreate markers
+        for x, y in [(x1, y1), (x2, y2)]:
+            marker = pg.ScatterPlotItem(
+                pos=[[x, y]],
+                size=10,
+                pen=pg.mkPen('r', width=2),
+                brush=pg.mkBrush(255, 0, 0, 120),
+                symbol='o'
+            )
+            self.image_view.addItem(marker)
+            self.cut_markers.append((x, y, marker))
+        
+        # Recreate line
+        self.cut_line = pg.PlotDataItem(
+            [x1, x2], [y1, y2],
+            pen=pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        )
+        self.image_view.addItem(self.cut_line)
+        
+        # Store coordinates and recompute
+        self.current_cut_coords = (x1, y1, x2, y2)
+        self._compute_and_display_cut()
     
     @staticmethod
     def _normalize_image(

@@ -1,0 +1,195 @@
+"""
+Cuts dock widget for creating and managing arbitrary cuts in image data.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QGroupBox, QSpinBox, QDoubleSpinBox, QListWidget, QListWidgetItem
+)
+from PySide6.QtCore import Qt, Signal
+import pyqtgraph as pg
+
+
+class CutsDock(QDockWidget):
+    """Dock widget for managing cuts in the image."""
+
+    # Signals
+    make_cut_clicked = Signal()
+    delete_cut_clicked = Signal()
+    cut_selected = Signal(int)  # index of selected cut
+    bin_size_changed = Signal(float)
+    step_size_changed = Signal(float)
+
+    def __init__(self, parent=None):
+        """
+        Initialize the cuts dock.
+
+        Args:
+            parent: Parent widget (typically the main window)
+        """
+        super().__init__("Cuts", parent)
+        self._init_ui()
+
+    def _init_ui(self):
+        """Initialize the UI components."""
+        container = QWidget()
+        layout = QVBoxLayout(container)
+
+        # Cut creation controls
+        controls_group = QGroupBox("Cut Controls")
+        controls_layout = QVBoxLayout()
+
+        self.make_cut_btn = QPushButton("Make Cut")
+        self.make_cut_btn.setToolTip("Click to place two markers on the plot to define a cut")
+        controls_layout.addWidget(self.make_cut_btn)
+
+        # Parameters group
+        params_layout = QVBoxLayout()
+        
+        # Bin size control (perpendicular to line)
+        bin_layout = QHBoxLayout()
+        bin_layout.addWidget(QLabel("Bin size:"))
+        self.bin_size_spin = QDoubleSpinBox()
+        self.bin_size_spin.setRange(0.1, 100.0)
+        self.bin_size_spin.setValue(1.0)
+        self.bin_size_spin.setSingleStep(0.1)
+        self.bin_size_spin.setDecimals(2)
+        self.bin_size_spin.setToolTip("Width of the integration box perpendicular to the cut line")
+        bin_layout.addWidget(self.bin_size_spin)
+        params_layout.addLayout(bin_layout)
+
+        # Step size control (parallel to line)
+        step_layout = QHBoxLayout()
+        step_layout.addWidget(QLabel("Step size:"))
+        self.step_size_spin = QDoubleSpinBox()
+        self.step_size_spin.setRange(0.1, 100.0)
+        self.step_size_spin.setValue(1.0)
+        self.step_size_spin.setSingleStep(0.1)
+        self.step_size_spin.setDecimals(2)
+        self.step_size_spin.setToolTip("Distance between integration boxes along the cut line")
+        step_layout.addWidget(self.step_size_spin)
+        params_layout.addLayout(step_layout)
+
+        controls_layout.addLayout(params_layout)
+        controls_group.setLayout(controls_layout)
+        layout.addWidget(controls_group)
+
+        # Cut results plot
+        results_group = QGroupBox("Cut Profile")
+        results_layout = QVBoxLayout()
+        
+        # Create a plot widget for the cut profile
+        self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
+        self.cut_plot.setLabel('left', 'Intensity')
+        self.cut_plot.setLabel('bottom', 'Bin Number')
+        self.cut_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.cut_plot.setMinimumHeight(200)
+        results_layout.addWidget(self.cut_plot)
+
+        results_group.setLayout(results_layout)
+        layout.addWidget(results_group)
+
+        # Cut list (for managing multiple cuts)
+        list_group = QGroupBox("Active Cuts")
+        list_layout = QVBoxLayout()
+        
+        self.cuts_list = QListWidget()
+        self.cuts_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        list_layout.addWidget(self.cuts_list)
+
+        btn_layout = QHBoxLayout()
+        self.delete_cut_btn = QPushButton("Delete Cut")
+        self.delete_cut_btn.setEnabled(False)
+        btn_layout.addWidget(self.delete_cut_btn)
+        list_layout.addLayout(btn_layout)
+
+        list_group.setLayout(list_layout)
+        layout.addWidget(list_group)
+
+        layout.addStretch()
+        self.setWidget(container)
+
+        # Connect signals
+        self.make_cut_btn.clicked.connect(self._on_make_cut_clicked)
+        self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)
+        self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
+        self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)
+        self.step_size_spin.valueChanged.connect(self._on_step_size_changed)
+
+    def _on_make_cut_clicked(self):
+        """Handle make cut button click."""
+        self.make_cut_clicked.emit()
+
+    def _on_delete_cut_clicked(self):
+        """Handle delete cut button click."""
+        self.delete_cut_clicked.emit()
+
+    def _on_cut_selected(self, row):
+        """Handle cut selection."""
+        self.delete_cut_btn.setEnabled(row >= 0)
+        if row >= 0:
+            self.cut_selected.emit(row)
+
+    def _on_bin_size_changed(self, value):
+        """Handle bin size change."""
+        self.bin_size_changed.emit(value)
+
+    def _on_step_size_changed(self, value):
+        """Handle step size change."""
+        self.step_size_changed.emit(value)
+
+    def add_cut_to_list(self, cut_name: str, cut_data: dict):
+        """
+        Add a cut to the list.
+
+        Args:
+            cut_name: Name/label for the cut
+            cut_data: Dictionary containing cut data
+        """
+        item = QListWidgetItem(cut_name)
+        item.setData(Qt.ItemDataRole.UserRole, cut_data)
+        self.cuts_list.addItem(item)
+        self.cuts_list.setCurrentItem(item)
+
+    def remove_current_cut(self):
+        """Remove the currently selected cut from the list."""
+        row = self.cuts_list.currentRow()
+        if row >= 0:
+            self.cuts_list.takeItem(row)
+
+    def clear_cuts_list(self):
+        """Clear all cuts from the list."""
+        self.cuts_list.clear()
+
+    def get_current_cut_data(self):
+        """Get the data for the currently selected cut."""
+        item = self.cuts_list.currentItem()
+        if item:
+            return item.data(Qt.ItemDataRole.UserRole)
+        return None
+
+    def update_cut_plot(self, bin_numbers, intensities):
+        """
+        Update the cut profile plot with new data.
+
+        Args:
+            bin_numbers: Array of bin numbers (x-axis)
+            intensities: Array of integrated intensities (y-axis)
+        """
+        self.cut_plot.clear()
+        if bin_numbers is not None and intensities is not None and len(bin_numbers) > 0:
+            self.cut_plot.plot(bin_numbers, intensities, pen='r', symbol='o', symbolSize=5)
+
+    def get_bin_size(self) -> float:
+        """Get the current bin size value."""
+        return self.bin_size_spin.value()
+
+    def get_step_size(self) -> float:
+        """Get the current step size value."""
+        return self.step_size_spin.value()
+
+    def set_cut_active(self, active: bool):
+        """Enable or disable cut creation mode."""
+        self.make_cut_btn.setChecked(active) if hasattr(self.make_cut_btn, 'setChecked') else None
