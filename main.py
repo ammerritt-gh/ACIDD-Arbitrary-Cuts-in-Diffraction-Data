@@ -22,6 +22,7 @@ from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
 from arby_cut.views.cuts_dock import CutsDock
+from arby_cut.views.draggable_marker import DraggableMarker
 
 
 class ImgReaderApp(QMainWindow):
@@ -437,14 +438,10 @@ class ImgReaderApp(QMainWindow):
         if not (0 <= x < width and 0 <= y < height):
             return
         
-        # Add marker at click position
-        marker = pg.ScatterPlotItem(
-            pos=[[x, y]],
-            size=10,
-            pen=pg.mkPen('r', width=2),
-            brush=pg.mkBrush(255, 0, 0, 120),
-            symbol='o'
-        )
+        # Add draggable marker at click position
+        marker = DraggableMarker(x, y, size=15)
+        marker.set_view(self.image_view.getView())
+        marker.on_position_changed = self._on_marker_moved
         self.image_view.addItem(marker)
         self.cut_markers.append((x, y, marker))
         
@@ -505,6 +502,23 @@ class ImgReaderApp(QMainWindow):
         # Update the cut plot
         self.cuts_dock.update_cut_plot(bin_numbers, intensities)
     
+    def _on_marker_moved(self, marker) -> None:
+        """Handle marker position changes (dragging)."""
+        if len(self.cut_markers) == 2:
+            # Update stored coordinates
+            x1, y1 = self.cut_markers[0][2].get_data_pos()
+            x2, y2 = self.cut_markers[1][2].get_data_pos()
+            
+            # Update the line
+            if self.cut_line is not None:
+                self.cut_line.setData([x1, x2], [y1, y2])
+            
+            # Update stored coordinates
+            self.current_cut_coords = (x1, y1, x2, y2)
+            
+            # Recompute the cut
+            self._compute_and_display_cut()
+    
     def _clear_cut_markers(self) -> None:
         """Remove all cut markers and lines from the plot."""
         for _, _, marker in self.cut_markers:
@@ -556,15 +570,11 @@ class ImgReaderApp(QMainWindow):
         x2 = cut_data['x2']
         y2 = cut_data['y2']
         
-        # Recreate markers
+        # Recreate draggable markers
         for x, y in [(x1, y1), (x2, y2)]:
-            marker = pg.ScatterPlotItem(
-                pos=[[x, y]],
-                size=10,
-                pen=pg.mkPen('r', width=2),
-                brush=pg.mkBrush(255, 0, 0, 120),
-                symbol='o'
-            )
+            marker = DraggableMarker(x, y, size=15)
+            marker.set_view(self.image_view.getView())
+            marker.on_position_changed = self._on_marker_moved
             self.image_view.addItem(marker)
             self.cut_markers.append((x, y, marker))
         

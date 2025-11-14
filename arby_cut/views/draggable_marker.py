@@ -1,0 +1,101 @@
+"""
+Draggable marker for use with pyqtgraph plots.
+"""
+
+from __future__ import annotations
+
+import pyqtgraph as pg
+from PySide6.QtCore import Qt, QPointF, Signal, QObject
+from PySide6.QtWidgets import QGraphicsEllipseItem
+from PySide6.QtGui import QPen, QBrush, QColor
+
+
+class DraggableMarker(QGraphicsEllipseItem):
+    """A draggable marker that can be placed on a pyqtgraph plot."""
+
+    def __init__(self, x: float, y: float, size: float = 10, parent=None):
+        """
+        Initialize a draggable marker.
+
+        Args:
+            x, y: Initial position in data coordinates
+            size: Marker diameter in pixels
+            parent: Parent graphics item
+        """
+        radius = size / 2
+        super().__init__(-radius, -radius, size, size, parent)
+        
+        self.data_pos = QPointF(x, y)
+        self.size = size
+        self.dragging = False
+        
+        # Visual styling
+        self.setPen(QPen(QColor(255, 0, 0), 2))
+        self.setBrush(QBrush(QColor(255, 0, 0, 120)))
+        
+        # Make it movable
+        self.setFlag(QGraphicsEllipseItem.GraphicsItemFlag.ItemIsMovable, True)
+        self.setFlag(QGraphicsEllipseItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
+        
+        # Store the view for coordinate transformations
+        self.view = None
+        self.on_position_changed = None  # Callback for position changes
+    
+    def set_view(self, view):
+        """Set the view for coordinate transformations."""
+        self.view = view
+        self._update_scene_position()
+    
+    def _update_scene_position(self):
+        """Update the scene position based on data coordinates."""
+        if self.view is not None:
+            scene_pos = self.view.mapViewToScene(self.data_pos)
+            self.setPos(scene_pos)
+    
+    def get_data_pos(self) -> tuple[float, float]:
+        """Get the marker position in data coordinates."""
+        return float(self.data_pos.x()), float(self.data_pos.y())
+    
+    def set_data_pos(self, x: float, y: float):
+        """Set the marker position in data coordinates."""
+        self.data_pos = QPointF(x, y)
+        self._update_scene_position()
+    
+    def itemChange(self, change, value):
+        """Handle item changes (e.g., position changes)."""
+        if change == QGraphicsEllipseItem.GraphicsItemChange.ItemPositionChange and self.view is not None:
+            # Convert scene position to data coordinates
+            new_scene_pos = value
+            new_data_pos = self.view.mapSceneToView(new_scene_pos)
+            self.data_pos = new_data_pos
+            
+            # Notify callback if set
+            if self.on_position_changed is not None:
+                self.on_position_changed(self)
+        
+        return super().itemChange(change, value)
+    
+    def mousePressEvent(self, event):
+        """Handle mouse press events."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dragging = True
+            event.accept()
+        super().mousePressEvent(event)
+    
+    def mouseReleaseEvent(self, event):
+        """Handle mouse release events."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.dragging = False
+            # Notify callback if set
+            if self.on_position_changed is not None:
+                self.on_position_changed(self)
+            event.accept()
+        super().mouseReleaseEvent(event)
+    
+    def mouseMoveEvent(self, event):
+        """Handle mouse move events."""
+        if self.dragging:
+            super().mouseMoveEvent(event)
+            event.accept()
+        else:
+            event.ignore()
