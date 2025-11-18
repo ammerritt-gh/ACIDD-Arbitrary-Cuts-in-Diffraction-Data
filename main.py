@@ -7,7 +7,7 @@ import os
 import sys
 import numpy as np
 import pyqtgraph as pg
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
@@ -27,6 +27,24 @@ from arby_cut.views.cuts_dock import CutsDock
 from arby_cut.views.draggable_marker import DraggableMarker
 from arby_cut.views.cut_profile_dock import CutProfileDock
 from arby_cut.views.draggable_cut_line import DraggableCutLine
+
+
+class SelectableCutOverlayLine(pg.PlotCurveItem):
+    """Plot curve that notifies when clicked so cuts can be selected from the view."""
+
+    def __init__(self, cut_index: int, on_clicked: Callable[[int], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._cut_index = cut_index
+        self._on_clicked = on_clicked
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+    def mouseClickEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._on_clicked is not None:
+                self._on_clicked(self._cut_index)
+            event.accept()
+            return
+        super().mouseClickEvent(event)
 
 
 class ImgReaderApp(QMainWindow):
@@ -154,16 +172,21 @@ class ImgReaderApp(QMainWindow):
         self._cut_shortcuts.clear()
 
         space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
-        space_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        space_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         space_shortcut.activated.connect(self._handle_space_shortcut)
         self._cut_shortcuts.append(space_shortcut)
 
         for idx in range(9):
             key = Qt.Key.Key_1 + idx
             shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
             shortcut.activated.connect(lambda *, i=idx: self._handle_cut_index_shortcut(i))
             self._cut_shortcuts.append(shortcut)
+
+        toggle_shortcut = QShortcut(QKeySequence(Qt.Key.Key_C), self)
+        toggle_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        toggle_shortcut.activated.connect(self._handle_cut_toggle_shortcut)
+        self._cut_shortcuts.append(toggle_shortcut)
 
     def _install_dock_window_hooks(self) -> None:
         for dock in self._dock_widgets:
@@ -188,6 +211,11 @@ class ImgReaderApp(QMainWindow):
             return
         self._select_cut_by_index(index)
 
+    def _handle_cut_toggle_shortcut(self) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._on_make_cut_clicked()
+
     def _shortcut_focus_blocked(self) -> bool:
         focus = QApplication.focusWidget()
         return isinstance(focus, (QLineEdit, QTextEdit, QAbstractSpinBox))
@@ -195,6 +223,21 @@ class ImgReaderApp(QMainWindow):
     def _select_cut_by_index(self, index: int) -> None:
         if 0 <= index < self.cuts_dock.cuts_list.count():
             self.cuts_dock.cuts_list.setCurrentRow(index)
+
+    def _on_cut_overlay_clicked(self, index: int) -> None:
+        self._select_cut_by_index(index)
+
+    def _bind_overlay_click(self, item: pg.GraphicsObject, index: int) -> None:
+        item.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+        def handle(event) -> None:  # type: ignore[override]
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._on_cut_overlay_clicked(index)
+                event.accept()
+            else:
+                event.ignore()
+
+        item.mousePressEvent = handle  # type: ignore[assignment]
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -1032,29 +1075,27 @@ class ImgReaderApp(QMainWindow):
         self._on_marker_moved(None)
 
     def _apply_axis_constraints(self, active_marker: DraggableMarker | None = None) -> None:
-        """Force the cut markers to obey current horizontal/vertical locks."""
-        if len(self.cut_markers) != 2:
+        """Force only the dragged marker to respect horizontal/vertical locks."""
+        if len(self.cut_markers) != 2 or not (self.fix_horizontal or self.fix_vertical):
             return
 
-        if not (self.fix_horizontal or self.fix_vertical):
-            return
+        moving_marker = active_marker
+        if moving_marker is None or moving_marker not in self.cut_markers:
+            moving_marker = self.cut_markers[1]
 
-        if active_marker is None:
-            ref_marker = self.cut_markers[0]
-        else:
-            ref_marker = active_marker
+        anchor_marker = self.cut_markers[0] if moving_marker is self.cut_markers[1] else self.cut_markers[1]
+        anchor_x, anchor_y = anchor_marker.get_data_pos()
+        move_x, move_y = moving_marker.get_data_pos()
 
-        ref_x, ref_y = ref_marker.get_data_pos()
+        if self.fix_vertical:
+            move_x = anchor_x
+        if self.fix_horizontal:
+            move_y = anchor_y
+
         prev_suppress = self._suppress_marker_callback
         self._suppress_marker_callback = True
         try:
-            for marker in self.cut_markers:
-                x, y = marker.get_data_pos()
-                if self.fix_vertical:
-                    x = ref_x
-                if self.fix_horizontal:
-                    y = ref_y
-                marker.set_data_pos(x, y)
+            moving_marker.set_data_pos(move_x, move_y)
         finally:
             self._suppress_marker_callback = prev_suppress
     
@@ -1120,14 +1161,19 @@ class ImgReaderApp(QMainWindow):
             color = self._cut_color_from_data(cut_data, idx)
             self.cuts_dock.set_cut_color(idx, color)
 
-            overlay_line = None
+            overlay_line: SelectableCutOverlayLine | None = None
             start_marker = None
             end_marker = None
 
             if not is_active:
                 pen = pg.mkPen(color, width=2.2)
-                overlay_line = pg.PlotDataItem([x1f, x2f], [y1f, y2f], pen=pen)
-                overlay_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                overlay_line = SelectableCutOverlayLine(
+                    idx,
+                    self._on_cut_overlay_clicked,
+                    pen=pen,
+                    x=[x1f, x2f],
+                    y=[y1f, y2f],
+                )
                 overlay_line.setZValue(1.5)
                 self._add_plot_item(overlay_line)
 
@@ -1140,6 +1186,7 @@ class ImgReaderApp(QMainWindow):
             label.setPos(mid_x + 4, mid_y + 4)
             label.setZValue((overlay_line.zValue() + 1) if overlay_line is not None else 3.0)
             label.setOpacity(0.95 if is_active else 0.75)
+            self._bind_overlay_click(label, idx)
             self._add_plot_item(label)
 
             self.cut_overlays.append(
@@ -1150,6 +1197,11 @@ class ImgReaderApp(QMainWindow):
                     'end_marker': end_marker,
                 }
             )
+
+            if start_marker is not None:
+                self._bind_overlay_click(start_marker, idx)
+            if end_marker is not None:
+                self._bind_overlay_click(end_marker, idx)
 
     def _clear_active_cut_selection(self) -> None:
         """Clear the current cut selection and associated visuals."""
