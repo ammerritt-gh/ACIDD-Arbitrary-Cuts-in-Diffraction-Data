@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem
+    QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem, QCheckBox
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
@@ -23,6 +23,7 @@ class CutsDock(QDockWidget):
     step_size_changed = Signal(float)
     fix_horizontal_changed = Signal(bool)
     fix_vertical_changed = Signal(bool)
+    show_boxes_toggled = Signal(bool)
 
     def __init__(self, parent=None):
         """
@@ -64,7 +65,7 @@ class CutsDock(QDockWidget):
         bin_layout.addWidget(QLabel("Bin size:"))
         self.bin_size_spin = QDoubleSpinBox()
         self.bin_size_spin.setRange(0.1, 100.0)
-        self.bin_size_spin.setValue(1.0)
+        self.bin_size_spin.setValue(2.0)
         self.bin_size_spin.setSingleStep(0.1)
         self.bin_size_spin.setDecimals(2)
         self.bin_size_spin.setToolTip("Width of the integration box perpendicular to the cut line")
@@ -76,7 +77,7 @@ class CutsDock(QDockWidget):
         step_layout.addWidget(QLabel("Step size:"))
         self.step_size_spin = QDoubleSpinBox()
         self.step_size_spin.setRange(0.1, 100.0)
-        self.step_size_spin.setValue(1.0)
+        self.step_size_spin.setValue(5.0)
         self.step_size_spin.setSingleStep(0.1)
         self.step_size_spin.setDecimals(2)
         self.step_size_spin.setToolTip("Distance between integration boxes along the cut line")
@@ -105,6 +106,7 @@ class CutsDock(QDockWidget):
         layout.addWidget(list_group)
 
         layout.addLayout(self._create_constraint_controls())
+        layout.addLayout(self._create_visualization_controls())
         layout.addStretch()
         self.setWidget(container)
 
@@ -116,6 +118,7 @@ class CutsDock(QDockWidget):
         self.step_size_spin.valueChanged.connect(self._on_step_size_changed)
         self.fix_horizontal_btn.toggled.connect(self._on_fix_horizontal_toggled)
         self.fix_vertical_btn.toggled.connect(self._on_fix_vertical_toggled)
+        self.show_boxes_check.toggled.connect(self.show_boxes_toggled.emit)
 
     def _on_make_cut_clicked(self):
         """Handle make cut button click."""
@@ -240,11 +243,49 @@ class CutsDock(QDockWidget):
         layout.addStretch()
         return layout
 
+    def _create_visualization_controls(self):
+        layout = QHBoxLayout()
+        self.show_boxes_check = QCheckBox("Show Integration Boxes")
+        self.show_boxes_check.setToolTip("Toggle visualization of integration bins along the cut")
+        layout.addWidget(self.show_boxes_check)
+        layout.addStretch()
+        return layout
+
     def _on_fix_horizontal_toggled(self, checked: bool):
-        if checked and self.fix_vertical_btn.isChecked():
-            # allow both? keep as-is; nothing extra
-            pass
+        self._sync_horizontal_state(checked)
         self.fix_horizontal_changed.emit(checked)
 
     def _on_fix_vertical_toggled(self, checked: bool):
+        self._sync_vertical_state(checked)
         self.fix_vertical_changed.emit(checked)
+
+    def _sync_horizontal_state(self, checked: bool) -> None:
+        self.fix_vertical_btn.setEnabled(not checked)
+        if checked and self.fix_vertical_btn.isChecked():
+            block = self.fix_vertical_btn.blockSignals(True)
+            self.fix_vertical_btn.setChecked(False)
+            self.fix_vertical_btn.blockSignals(block)
+
+    def _sync_vertical_state(self, checked: bool) -> None:
+        self.fix_horizontal_btn.setEnabled(not checked)
+        if checked and self.fix_horizontal_btn.isChecked():
+            block = self.fix_horizontal_btn.blockSignals(True)
+            self.fix_horizontal_btn.setChecked(False)
+            self.fix_horizontal_btn.blockSignals(block)
+
+    def set_horizontal_checked(self, checked: bool) -> None:
+        block = self.fix_horizontal_btn.blockSignals(True)
+        self.fix_horizontal_btn.setChecked(checked)
+        self.fix_horizontal_btn.blockSignals(block)
+        self._sync_horizontal_state(checked)
+
+    def set_vertical_checked(self, checked: bool) -> None:
+        block = self.fix_vertical_btn.blockSignals(True)
+        self.fix_vertical_btn.setChecked(checked)
+        self.fix_vertical_btn.blockSignals(block)
+        self._sync_vertical_state(checked)
+
+    def set_show_boxes_checked(self, checked: bool) -> None:
+        block = self.show_boxes_check.blockSignals(True)
+        self.show_boxes_check.setChecked(checked)
+        self.show_boxes_check.blockSignals(block)
