@@ -32,6 +32,12 @@ class CutsDock(QDockWidget):
         """
         super().__init__("Cuts", parent)
         self.setObjectName("CutsDock")
+        self.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        self.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            | QDockWidget.DockWidgetFeature.DockWidgetClosable
+        )
         self._init_ui()
 
     def _init_ui(self):
@@ -45,6 +51,8 @@ class CutsDock(QDockWidget):
 
         self.make_cut_btn = QPushButton("Make Cut")
         self.make_cut_btn.setToolTip("Click to place two markers on the plot to define a cut")
+        self.make_cut_btn.setAutoDefault(False)
+        self.make_cut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.make_cut_btn)
 
         # Parameters group

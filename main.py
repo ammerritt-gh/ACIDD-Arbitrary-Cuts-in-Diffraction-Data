@@ -13,10 +13,10 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
     QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
-    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem
+    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
-from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush
+from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
 
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
@@ -82,6 +82,7 @@ class ImgReaderApp(QMainWindow):
         self._crosshair_pen.setWidthF(1.2)
         self._crosshair_pen.setCosmetic(True)
         self.cut_overlays: list[dict[str, pg.GraphicsObject]] = []
+        self._cut_shortcuts: list[QShortcut] = []
         
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
@@ -95,6 +96,7 @@ class ImgReaderApp(QMainWindow):
         self.cut_profile_dock = CutProfileDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
+        self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
 
         # Prefer the plot dock to be the prominent central area: arrange docks
         try:
@@ -126,6 +128,7 @@ class ImgReaderApp(QMainWindow):
         
         # Create menu bar for restoring docks
         self._create_menu_bar()
+        self._register_shortcuts()
     
     def _connect_cuts_signals(self) -> None:
         """Connect signals from the cuts dock."""
@@ -136,6 +139,40 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.cut_selected.connect(self._on_cut_selected)
         self.cuts_dock.fix_horizontal_changed.connect(self._on_fix_horizontal_changed)
         self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
+
+    def _register_shortcuts(self) -> None:
+        """Register hotkeys for deselecting and selecting cuts."""
+        self._cut_shortcuts.clear()
+
+        space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        space_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        space_shortcut.activated.connect(self._handle_space_shortcut)
+        self._cut_shortcuts.append(space_shortcut)
+
+        for idx in range(9):
+            key = Qt.Key.Key_1 + idx
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda *, i=idx: self._handle_cut_index_shortcut(i))
+            self._cut_shortcuts.append(shortcut)
+
+    def _handle_space_shortcut(self) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._clear_active_cut_selection()
+
+    def _handle_cut_index_shortcut(self, index: int) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._select_cut_by_index(index)
+
+    def _shortcut_focus_blocked(self) -> bool:
+        focus = QApplication.focusWidget()
+        return isinstance(focus, (QLineEdit, QTextEdit, QAbstractSpinBox))
+
+    def _select_cut_by_index(self, index: int) -> None:
+        if 0 <= index < self.cuts_dock.cuts_list.count():
+            self.cuts_dock.cuts_list.setCurrentRow(index)
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -176,16 +213,17 @@ class ImgReaderApp(QMainWindow):
     def keyPressEvent(self, event) -> None:  # type: ignore[override]
         key = event.key()
         if key == Qt.Key.Key_Space:
-            self._clear_active_cut_selection()
+            if not self._shortcut_focus_blocked():
+                self._handle_space_shortcut()
             event.accept()
             return
 
         if Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
-            index = key - Qt.Key.Key_1
-            if index < self.cuts_dock.cuts_list.count():
-                self.cuts_dock.cuts_list.setCurrentRow(index)
-                event.accept()
-                return
+            if not self._shortcut_focus_blocked():
+                index = key - Qt.Key.Key_1
+                self._handle_cut_index_shortcut(index)
+            event.accept()
+            return
 
         super().keyPressEvent(event)
     
@@ -591,6 +629,27 @@ class ImgReaderApp(QMainWindow):
         if scene is not None:
             scene.removeItem(marker)
 
+    def _refresh_marker_positions(self) -> None:
+        for marker in self.cut_markers:
+            marker.refresh_scene_position()
+
+    def _on_view_range_changed(self, *_: Any) -> None:
+        if not self.cut_markers:
+            return
+        self._refresh_marker_positions()
+
+    def _set_cut_line_enabled(self, enabled: bool) -> None:
+        if self.cut_line is not None:
+            self.cut_line.set_enabled(enabled)
+
+    def _update_view_mouse_mode(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        view = self.image_view.getView()
+        has_active_cut = self.active_cut_index >= 0
+        view.setMouseEnabled(x=not has_active_cut, y=not has_active_cut)
+        self._set_cut_line_enabled(has_active_cut)
+
     def _update_preview_line(self, mouse_point: QPointF | None) -> None:
         """Update or hide the preview line while placing the second marker."""
         if mouse_point is None or len(self.cut_markers) != 1:
@@ -737,6 +796,7 @@ class ImgReaderApp(QMainWindow):
 
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
         self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
     
     def _compute_and_display_cut(self) -> None:
         """Compute the cut profile and update the display."""
@@ -975,6 +1035,7 @@ class ImgReaderApp(QMainWindow):
         self.active_cut_index = -1
         self.cut_profile_dock.clear_plot()
         self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
     
     def _on_delete_cut_clicked(self) -> None:
         """Handle deletion of the selected cut."""
@@ -994,6 +1055,9 @@ class ImgReaderApp(QMainWindow):
         
         self.status_label.setText("Cut deleted")
         self._rebuild_cut_overlays()
+        if self.cuts_dock.cuts_list.count() == 0:
+            self.active_cut_index = -1
+        self._update_view_mouse_mode()
     
     def _on_bin_size_changed(self, value: float) -> None:
         """Handle bin size change."""
@@ -1039,6 +1103,7 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
         self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
     
     @staticmethod
     def _normalize_image(
