@@ -10,6 +10,7 @@ class CutProfileDock(QDockWidget):
 
     def __init__(self, parent=None):
         super().__init__("Cut Profile", parent)
+        self.setObjectName("CutProfileDock")
         self.setAllowedAreas(
             Qt.DockWidgetArea.BottomDockWidgetArea
             | Qt.DockWidgetArea.TopDockWidgetArea
@@ -21,6 +22,7 @@ class CutProfileDock(QDockWidget):
 
         container = QWidget()
         layout = QVBoxLayout(container)
+
         self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
         self.cut_plot.setLabel('left', 'Intensity')
         self.cut_plot.setLabel('bottom', 'Bin Number')
