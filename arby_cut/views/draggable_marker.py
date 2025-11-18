@@ -48,10 +48,7 @@ class DraggableMarker(QGraphicsEllipseItem):
         marker_color.setAlpha(255)
 
         # Visual styling
-        self.setPen(QPen(marker_color, 2))
-        fill = QColor(marker_color)
-        fill.setAlpha(130)
-        self.setBrush(QBrush(fill))
+        self.set_marker_color(marker_color)
         
         # Make it movable
         self.setFlag(QGraphicsEllipseItem.GraphicsItemFlag.ItemIsMovable, True)
@@ -84,6 +81,18 @@ class DraggableMarker(QGraphicsEllipseItem):
         """Set the marker position in data coordinates."""
         self.data_pos = QPointF(x, y)
         self._update_scene_position()
+
+    def set_marker_color(self, color: QColor, *, fill_opacity: int = 130, hollow: bool = False) -> None:
+        """Update the marker's pen/brush colors."""
+        outline = QColor(color)
+        outline.setAlpha(255)
+        self.setPen(QPen(outline, 2))
+        fill = QColor(outline)
+        if hollow:
+            fill.setAlpha(0)
+        else:
+            fill.setAlpha(max(0, min(255, fill_opacity)))
+        self.setBrush(QBrush(fill))
 
     def refresh_scene_position(self) -> None:
         """Recompute the scene position using the stored data coordinates."""

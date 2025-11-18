@@ -81,7 +81,7 @@ class ImgReaderApp(QMainWindow):
         self._crosshair_pen = QPen(QColor(0, 220, 160))
         self._crosshair_pen.setWidthF(1.2)
         self._crosshair_pen.setCosmetic(True)
-        self.cut_overlays: list[dict[str, pg.GraphicsObject]] = []
+        self.cut_overlays: list[dict[str, pg.GraphicsObject | None]] = []
         self._cut_shortcuts: list[QShortcut] = []
         
         # Create central widget (empty, we use docks)
@@ -97,6 +97,14 @@ class ImgReaderApp(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
         self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
+        self._dock_widgets = [
+            self.file_dock,
+            self.plot_dock,
+            self.view_controls_dock,
+            self.cuts_dock,
+            self.cut_profile_dock,
+        ]
+        self._install_dock_window_hooks()
 
         # Prefer the plot dock to be the prominent central area: arrange docks
         try:
@@ -155,6 +163,19 @@ class ImgReaderApp(QMainWindow):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda *, i=idx: self._handle_cut_index_shortcut(i))
             self._cut_shortcuts.append(shortcut)
+
+    def _install_dock_window_hooks(self) -> None:
+        for dock in self._dock_widgets:
+            dock.topLevelChanged.connect(lambda floating, d=dock: self._configure_floating_dock(d, floating))
+            self._configure_floating_dock(dock, dock.isFloating())
+
+    def _configure_floating_dock(self, dock: QDockWidget, floating: bool) -> None:
+        dock.setWindowFlag(Qt.WindowType.Tool, False)
+        dock.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
+        dock.setWindowFlag(Qt.WindowType.Window, floating)
+        dock.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, floating)
+        dock.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, floating)
+        dock.show()
 
     def _handle_space_shortcut(self) -> None:
         if self._shortcut_focus_blocked():
@@ -629,6 +650,78 @@ class ImgReaderApp(QMainWindow):
         if scene is not None:
             scene.removeItem(marker)
 
+    def _cut_color_for_index(self, index: int) -> QColor:
+        base_color = pg.intColor(index, hues=12, values=1, alpha=255)
+        return QColor(base_color.red(), base_color.green(), base_color.blue())
+
+    def _cut_color_from_data(self, cut_data: dict[str, Any] | None, index: int) -> QColor:
+        if cut_data is not None:
+            stored_color = cut_data.get('color')
+            if isinstance(stored_color, str):
+                color = QColor(stored_color)
+                if color.isValid():
+                    return color
+            color = self._cut_color_for_index(index)
+            cut_data['color'] = color.name()
+            return color
+        return self._cut_color_for_index(index)
+
+    def _color_for_cut_index(self, index: int) -> QColor:
+        if index < 0 or index >= self.cuts_dock.cuts_list.count():
+            return self._cut_color_for_index(max(index, 0))
+        color = self.cuts_dock.get_cut_color(index)
+        if color is not None:
+            return color
+        item = self.cuts_dock.cuts_list.item(index)
+        cut_data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return self._cut_color_from_data(cut_data, index)
+
+    def _style_active_cut_line(self) -> None:
+        if self.cut_line is None or self.active_cut_index < 0:
+            return
+        color = self._color_for_cut_index(self.active_cut_index)
+        pen = pg.mkPen(color, width=3.5, style=Qt.PenStyle.DashLine)
+        self.cut_line.setPen(pen)
+        self.cut_line.setZValue(95)
+
+    def _apply_active_marker_styles(self) -> None:
+        if len(self.cut_markers) != 2 or self.active_cut_index < 0:
+            return
+        color = self._color_for_cut_index(self.active_cut_index)
+        self.cut_markers[0].set_marker_color(color, fill_opacity=180, hollow=False)
+        self.cut_markers[1].set_marker_color(color, fill_opacity=40, hollow=True)
+
+    def _create_overlay_marker(
+        self,
+        x: float,
+        y: float,
+        color: QColor,
+        *,
+        filled: bool,
+        size: float = 8.0,
+        z_offset: float = 0.0,
+    ) -> pg.ScatterPlotItem:
+        pen_width = 1.8 if filled else 1.4
+        pen = pg.mkPen(color, width=pen_width)
+        if filled:
+            brush_color = QColor(color)
+            brush_color.setAlpha(170)
+        else:
+            brush_color = QColor(255, 255, 255, 0)
+        marker = pg.ScatterPlotItem(
+            [x],
+            [y],
+            symbol='o',
+            size=size,
+            pen=pen,
+            brush=pg.mkBrush(brush_color),
+        )
+        marker.setOpacity(0.9 if filled else 0.85)
+        marker.setZValue(6 + z_offset)
+        marker.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._add_plot_item(marker)
+        return marker
+
     def _refresh_marker_positions(self) -> None:
         for marker in self.cut_markers:
             marker.refresh_scene_position()
@@ -785,14 +878,20 @@ class ImgReaderApp(QMainWindow):
         self._set_crosshair_visible(False)
         
         # Add to cuts list
-        cut_name = f"Cut {self.cuts_dock.cuts_list.count() + 1}"
+        new_index = self.cuts_dock.cuts_list.count()
+        cut_color = self._cut_color_for_index(new_index)
+        cut_name = f"Cut {new_index + 1}"
         cut_data = {
             'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
             'bin_size': self.cuts_dock.get_bin_size(),
-            'step_size': self.cuts_dock.get_step_size()
+            'step_size': self.cuts_dock.get_step_size(),
+            'color': cut_color.name(),
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
-        self.active_cut_index = self.cuts_dock.cuts_list.count() - 1
+        self.cuts_dock.set_cut_color(new_index, cut_color)
+        self.active_cut_index = new_index
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
 
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
         self._rebuild_cut_overlays()
@@ -910,6 +1009,8 @@ class ImgReaderApp(QMainWindow):
         self._compute_and_display_cut()
         self._update_active_cut_data(x1, y1, x2, y2)
         self._rebuild_cut_overlays()
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
 
     def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
         """Translate both markers when the cut line is dragged."""
@@ -980,10 +1081,16 @@ class ImgReaderApp(QMainWindow):
         for overlay in self.cut_overlays:
             line = overlay.get("line")
             label = overlay.get("label")
+            start_marker = overlay.get("start_marker")
+            end_marker = overlay.get("end_marker")
             if line is not None:
                 self._remove_plot_item(line)
             if label is not None:
                 self._remove_plot_item(label)
+            if start_marker is not None:
+                self._remove_plot_item(start_marker)
+            if end_marker is not None:
+                self._remove_plot_item(end_marker)
         self.cut_overlays.clear()
 
     def _rebuild_cut_overlays(self) -> None:
@@ -1009,22 +1116,39 @@ class ImgReaderApp(QMainWindow):
             y2f = float(y2)
 
             is_active = idx == self.active_cut_index
-            color = QColor(255, 210, 90) if is_active else QColor(170, 170, 170)
-            pen = pg.mkPen(color, width=3 if is_active else 1.3)
-            line = pg.PlotDataItem([x1f, x2f], [y1f, y2f], pen=pen)
-            line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-            line.setZValue(0 if not is_active else 2)
-            self._add_plot_item(line)
+            color = self._cut_color_from_data(cut_data, idx)
+            self.cuts_dock.set_cut_color(idx, color)
+
+            overlay_line = None
+            start_marker = None
+            end_marker = None
+
+            if not is_active:
+                pen = pg.mkPen(color, width=2.2)
+                overlay_line = pg.PlotDataItem([x1f, x2f], [y1f, y2f], pen=pen)
+                overlay_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+                overlay_line.setZValue(1.5)
+                self._add_plot_item(overlay_line)
+
+                start_marker = self._create_overlay_marker(x1f, y1f, color, filled=True, size=7.5)
+                end_marker = self._create_overlay_marker(x2f, y2f, color, filled=False, size=7.5)
 
             label = pg.TextItem(text=str(idx + 1), color=color)
             mid_x = (x1f + x2f) / 2.0
             mid_y = (y1f + y2f) / 2.0
             label.setPos(mid_x + 4, mid_y + 4)
-            label.setZValue(line.zValue() + 1)
-            label.setOpacity(0.95 if is_active else 0.6)
+            label.setZValue((overlay_line.zValue() + 1) if overlay_line is not None else 3.0)
+            label.setOpacity(0.95 if is_active else 0.75)
             self._add_plot_item(label)
 
-            self.cut_overlays.append({'line': line, 'label': label})
+            self.cut_overlays.append(
+                {
+                    'line': overlay_line,
+                    'label': label,
+                    'start_marker': start_marker,
+                    'end_marker': end_marker,
+                }
+            )
 
     def _clear_active_cut_selection(self) -> None:
         """Clear the current cut selection and associated visuals."""
@@ -1098,6 +1222,8 @@ class ImgReaderApp(QMainWindow):
         )
         self.cut_line.setData([x1, x2], [y1, y2])
         self._add_plot_item(self.cut_line)
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
         
         # Store coordinates and recompute
         self.current_cut_coords = (x1, y1, x2, y2)

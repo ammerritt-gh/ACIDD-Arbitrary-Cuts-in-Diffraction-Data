@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem
 )
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QBrush
 
 
 class CutsDock(QDockWidget):
@@ -150,6 +151,11 @@ class CutsDock(QDockWidget):
         item.setData(Qt.ItemDataRole.UserRole, cut_data)
         self.cuts_list.addItem(item)
         self.cuts_list.setCurrentItem(item)
+        stored_color = cut_data.get("color") if isinstance(cut_data, dict) else None
+        if isinstance(stored_color, str):
+            color = QColor(stored_color)
+            if color.isValid():
+                self._apply_item_color(item, color)
 
     def remove_current_cut(self):
         """Remove the currently selected cut from the list."""
@@ -160,6 +166,48 @@ class CutsDock(QDockWidget):
     def clear_cuts_list(self):
         """Clear all cuts from the list."""
         self.cuts_list.clear()
+
+    def set_cut_color(self, row: int, color: QColor) -> None:
+        item = self.cuts_list.item(row)
+        if item is None:
+            return
+        self._apply_item_color(item, color)
+
+    def get_cut_color(self, row: int) -> QColor | None:
+        item = self.cuts_list.item(row)
+        if item is None:
+            return None
+        stored = item.data(Qt.ItemDataRole.UserRole + 1)
+        if isinstance(stored, str):
+            candidate = QColor(stored)
+            if candidate.isValid():
+                return candidate
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(data, dict):
+            color_name = data.get("color")
+            if isinstance(color_name, str):
+                candidate = QColor(color_name)
+                if candidate.isValid():
+                    return candidate
+        return None
+
+    def refresh_cut_colors(self) -> None:
+        for row in range(self.cuts_list.count()):
+            color = self.get_cut_color(row)
+            if color is not None:
+                self.set_cut_color(row, color)
+
+    def _apply_item_color(self, item: QListWidgetItem, color: QColor) -> None:
+        bg = QColor(color)
+        bg.setAlpha(60)
+        item.setBackground(QBrush(bg))
+        text_color = QColor(Qt.GlobalColor.black) if self._is_light_color(bg) else QColor(Qt.GlobalColor.white)
+        item.setForeground(QBrush(text_color))
+        item.setData(Qt.ItemDataRole.UserRole + 1, color.name())
+
+    @staticmethod
+    def _is_light_color(color: QColor) -> bool:
+        return (0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()) > 186
 
     def get_current_cut_data(self):
         """Get the data for the currently selected cut."""
