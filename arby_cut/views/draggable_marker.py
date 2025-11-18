@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-import pyqtgraph as pg
+
 from PySide6.QtCore import Qt, QPointF
 from PySide6.QtWidgets import QGraphicsEllipseItem
 from PySide6.QtGui import QPen, QBrush, QColor
@@ -70,8 +70,11 @@ class DraggableMarker(QGraphicsEllipseItem):
             self.setPos(scene_pos)
     
     def cleanup(self):
-        """Placeholder for API compatibility."""
-        return
+        """
+        Placeholder for API compatibility with other marker/graphics item APIs.
+        No cleanup is required for DraggableMarker.
+        """
+        pass
     
     def get_data_pos(self) -> tuple[float, float]:
         """Get the marker position in data coordinates."""
