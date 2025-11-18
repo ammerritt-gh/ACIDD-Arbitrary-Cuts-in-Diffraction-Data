@@ -290,23 +290,52 @@ class ImgReaderApp(QMainWindow):
             event.accept()
             return
 
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if not self._shortcut_focus_blocked():
+                dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)
+                dy = -1 if key == Qt.Key.Key_Up else (1 if key == Qt.Key.Key_Down else 0)
+                self._nudge_active_cut(dx, dy)
+            event.accept()
+            return
+
         super().keyPressEvent(event)
     
     def _on_fix_horizontal_changed(self, checked: bool) -> None:
         """Update horizontal constraint flag and reapply if needed."""
-        self.fix_horizontal = checked
-        if len(self.cut_markers) == 2:
+        if self.active_cut_index < 0:
             if checked:
-                self._apply_axis_constraints()
-            self._on_marker_moved(None)
+                self.cuts_dock.set_horizontal_checked(False)
+            self.fix_horizontal = False
+            return
+
+        self.fix_horizontal = checked
+        if checked:
+            # Vertical must be cleared because the dock suppresses its signal when forcing it off.
+            if self.fix_vertical:
+                self.fix_vertical = False
+                self.cuts_dock.set_vertical_checked(False)
+            self._enforce_axis_constraints()
+            if len(self.cut_markers) == 2:
+                self._on_marker_moved(None)
+        self._persist_active_cut_constraints()
     
     def _on_fix_vertical_changed(self, checked: bool) -> None:
         """Update vertical constraint flag and reapply if needed."""
-        self.fix_vertical = checked
-        if len(self.cut_markers) == 2:
+        if self.active_cut_index < 0:
             if checked:
-                self._apply_axis_constraints()
-            self._on_marker_moved(None)
+                self.cuts_dock.set_vertical_checked(False)
+            self.fix_vertical = False
+            return
+
+        self.fix_vertical = checked
+        if checked:
+            if self.fix_horizontal:
+                self.fix_horizontal = False
+                self.cuts_dock.set_horizontal_checked(False)
+            self._enforce_axis_constraints()
+            if len(self.cut_markers) == 2:
+                self._on_marker_moved(None)
+        self._persist_active_cut_constraints()
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
@@ -930,6 +959,8 @@ class ImgReaderApp(QMainWindow):
             'bin_size': self.cuts_dock.get_bin_size(),
             'step_size': self.cuts_dock.get_step_size(),
             'color': cut_color.name(),
+            'fix_horizontal': self.fix_horizontal,
+            'fix_vertical': self.fix_vertical,
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
         self.cuts_dock.set_cut_color(new_index, cut_color)
@@ -1040,7 +1071,7 @@ class ImgReaderApp(QMainWindow):
         if len(self.cut_markers) != 2:
             return
 
-        if self.fix_horizontal or self.fix_vertical:
+        if marker is not None and (self.fix_horizontal or self.fix_vertical):
             self._apply_axis_constraints(marker)
 
         x1, y1 = self.cut_markers[0].get_data_pos()
@@ -1056,12 +1087,10 @@ class ImgReaderApp(QMainWindow):
         self._style_active_cut_line()
         self._apply_active_marker_styles()
 
-    def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
-        """Translate both markers when the cut line is dragged."""
+    def _translate_active_cut(self, dx: float, dy: float) -> None:
         if len(self.cut_markers) != 2 or (dx == 0 and dy == 0):
             return
 
-        # Temporarily stop recursive marker updates
         prev_suppress = self._suppress_marker_callback
         self._suppress_marker_callback = True
         try:
@@ -1071,19 +1100,26 @@ class ImgReaderApp(QMainWindow):
         finally:
             self._suppress_marker_callback = prev_suppress
 
-        # Recompute after moving the markers
         self._on_marker_moved(None)
 
-    def _apply_axis_constraints(self, active_marker: DraggableMarker | None = None) -> None:
+    def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
+        """Translate both markers when the cut line is dragged."""
+        self._translate_active_cut(dx, dy)
+
+    def _nudge_active_cut(self, dx: float, dy: float) -> None:
+        if self.active_cut_index < 0:
+            return
+        self._translate_active_cut(dx, dy)
+
+    def _apply_axis_constraints(self, moving_marker: DraggableMarker) -> None:
         """Force only the dragged marker to respect horizontal/vertical locks."""
         if len(self.cut_markers) != 2 or not (self.fix_horizontal or self.fix_vertical):
             return
 
-        moving_marker = active_marker
-        if moving_marker is None or moving_marker not in self.cut_markers:
-            moving_marker = self.cut_markers[1]
+        if moving_marker not in self.cut_markers:
+            return
 
-        anchor_marker = self.cut_markers[0] if moving_marker is self.cut_markers[1] else self.cut_markers[1]
+        anchor_marker = self.cut_markers[1] if moving_marker is self.cut_markers[0] else self.cut_markers[0]
         anchor_x, anchor_y = anchor_marker.get_data_pos()
         move_x, move_y = moving_marker.get_data_pos()
 
@@ -1098,6 +1134,41 @@ class ImgReaderApp(QMainWindow):
             moving_marker.set_data_pos(move_x, move_y)
         finally:
             self._suppress_marker_callback = prev_suppress
+
+    def _enforce_axis_constraints(self) -> None:
+        if len(self.cut_markers) != 2:
+            return
+        if not (self.fix_horizontal or self.fix_vertical):
+            return
+        # Use the end marker as the moving point so the start point remains the anchor.
+        self._apply_axis_constraints(self.cut_markers[1])
+
+    def _persist_active_cut_constraints(self) -> None:
+        if self.active_cut_index < 0:
+            return
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data['fix_horizontal'] = self.fix_horizontal
+        cut_data['fix_vertical'] = self.fix_vertical
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+
+    def _reset_constraint_state(self) -> None:
+        self.fix_horizontal = False
+        self.fix_vertical = False
+        self.cuts_dock.set_horizontal_checked(False)
+        self.cuts_dock.set_vertical_checked(False)
+
+    def _apply_cut_constraint_state(self, cut_data: dict[str, Any]) -> None:
+        horizontal = bool(cut_data.get('fix_horizontal', False))
+        vertical = bool(cut_data.get('fix_vertical', False))
+        if horizontal and vertical:
+            vertical = False
+        self.fix_horizontal = horizontal
+        self.fix_vertical = vertical
+        self.cuts_dock.set_horizontal_checked(horizontal)
+        self.cuts_dock.set_vertical_checked(vertical)
     
     def _clear_cut_markers(self) -> None:
         """Remove all cut markers and lines from the plot."""
@@ -1211,6 +1282,7 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = None
         self.active_cut_index = -1
         self.cut_profile_dock.clear_plot()
+        self._reset_constraint_state()
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
     
@@ -1229,6 +1301,8 @@ class ImgReaderApp(QMainWindow):
         self._clear_cut_markers()
         self.current_cut_coords = None
         self.cut_profile_dock.update_cut_plot(np.array([]), np.array([]))
+        if self.cuts_dock.cuts_list.count() == 0:
+            self._reset_constraint_state()
         
         self.status_label.setText("Cut deleted")
         self._rebuild_cut_overlays()
@@ -1252,6 +1326,7 @@ class ImgReaderApp(QMainWindow):
         if cut_data is None:
             return
         self.active_cut_index = index
+        self._apply_cut_constraint_state(cut_data)
         
         # Clear existing markers
         self._clear_cut_markers()

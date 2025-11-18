@@ -21,24 +21,31 @@ class DraggableCutLine(pg.PlotCurveItem):
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
 
-    def mousePressEvent(self, event):
+    def mouseClickEvent(self, event):  # type: ignore[override]
         if not self._enabled or event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
-        self._drag_active = True
-        self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
         event.accept()
 
-    def mouseReleaseEvent(self, event):
-        if self._drag_active and event.button() == Qt.MouseButton.LeftButton:
-            self._drag_active = False
-            self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+    def mouseDragEvent(self, event):  # type: ignore[override]
+        if event.button() != Qt.MouseButton.LeftButton or not self._enabled or self.view is None:
+            event.ignore()
+            return
+
+        if event.isStart():
+            self._drag_active = True
+            self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             event.accept()
             return
-        event.ignore()
 
-    def mouseDragEvent(self, event):
-        if not self._drag_active or not self._enabled or self.view is None:
+        if event.isFinish():
+            if self._drag_active:
+                self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+            self._drag_active = False
+            event.accept()
+            return
+
+        if not self._drag_active:
             event.ignore()
             return
 
