@@ -11,7 +11,11 @@ def create_plot_dock(parent) -> QDockWidget:
     dock = QDockWidget("Image Display", parent)
     dock.setObjectName("ImageDisplayDock")
     dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-    dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+    dock.setFeatures(
+        QDockWidget.DockWidgetFeature.DockWidgetMovable
+        | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        | QDockWidget.DockWidgetFeature.DockWidgetClosable
+    )
 
     widget = QWidget()
     layout = QVBoxLayout()

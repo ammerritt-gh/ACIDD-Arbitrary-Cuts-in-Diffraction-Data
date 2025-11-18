@@ -84,6 +84,10 @@ class DraggableMarker(QGraphicsEllipseItem):
         """Set the marker position in data coordinates."""
         self.data_pos = QPointF(x, y)
         self._update_scene_position()
+
+    def refresh_scene_position(self) -> None:
+        """Recompute the scene position using the stored data coordinates."""
+        self._update_scene_position()
     
     def itemChange(self, change, value):
         """Handle item changes (e.g., position changes)."""
