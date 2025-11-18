@@ -107,10 +107,10 @@ The interface uses QDockWidget, allowing you to rearrange, float, and resize pan
 
 Create arbitrary line cuts through your image data with precise integration:
 
-1. Click **Make Cut** in the Cuts dock
-2. Place two markers on the image by clicking
-3. Drag markers to adjust the cut line
-4. Adjust bin size (width) and step size (spacing) with spinboxes
+1. Click **Make Cut** in the Cuts dock (a teal crosshair follows your cursor while cut mode is active)
+2. Click to place the green **Start** marker, move the mouse to preview the cyan guide line, then click to place the magenta **End** marker
+3. Drag either marker at any time to refine the cut—saved cuts update automatically
+4. Adjust bin size (width) and step size (spacing) with the spinboxes
 5. View the integrated intensity profile in real-time
 
 See [CUT_FEATURE_GUIDE.md](CUT_FEATURE_GUIDE.md) for detailed usage instructions.

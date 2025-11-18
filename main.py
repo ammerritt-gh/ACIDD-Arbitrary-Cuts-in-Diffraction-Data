@@ -11,10 +11,11 @@ import pyqtgraph as pg
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
-    QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu
+    QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
+    QGraphicsLineItem, QGraphicsRectItem
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
-from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent
+from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush
 
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
@@ -46,10 +47,17 @@ class ImgReaderApp(QMainWindow):
         
         # Cut state
         self.cut_mode_active = False
-        self.cut_markers = []  # List of marker items
+        self.cut_markers: list[DraggableMarker] = []  # List of active marker items
         self.cut_line = None  # Line connecting the markers
         self.current_cut_coords = None  # (x1, y1, x2, y2) for the active cut
         self.cut_boxes = []  # Visual representation of integration boxes
+        self.preview_line = None  # Temporary preview line while placing markers
+        self._crosshair_box_item = None
+        self._crosshair_h_line = None
+        self._crosshair_v_line = None
+        self._crosshair_pen = QPen(QColor(0, 220, 160))
+        self._crosshair_pen.setWidthF(1.2)
+        self._crosshair_pen.setCosmetic(True)
         
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
@@ -271,10 +279,12 @@ class ImgReaderApp(QMainWindow):
             data = self.vm.get_data()
         except Exception:
             self.cursor_label.setText("Load an image to inspect pixels.")
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
 
         width, height = self.vm.image_size
         if width == 0 or height == 0:
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
         
         # Get mouse position in scene coordinates
@@ -282,19 +292,25 @@ class ImgReaderApp(QMainWindow):
             mouse_point = self.image_view.getView().mapSceneToView(pos)
             # PyQtGraph coordinates after transpose: x is column, y is row
             # We displayed data.T, so view coordinates map directly to data indices
-            x = int(mouse_point.x())
-            y = int(mouse_point.y())
+            x_float = float(mouse_point.x())
+            y_float = float(mouse_point.y())
+            x = int(x_float)
+            y = int(y_float)
         else:
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
-        
-        if not (0 <= x < width and 0 <= y < height):
+        inside_bounds = 0 <= x < width and 0 <= y < height
+
+        if not inside_bounds:
             self.cursor_label.setText("Outside image bounds.")
+            self._handle_cut_mode_mouse_motion(mouse_point, pos, False)
             return
-        
+
         try:
             pixel_value, coords = self.vm.get_pixel_info(x, y)
         except Exception as exc:
             self.cursor_label.setText(f"Error reading pixel: {exc}")
+            self._handle_cut_mode_mouse_motion(mouse_point, pos, True)
             return
 
         self.cursor_label.setText(
@@ -307,6 +323,7 @@ class ImgReaderApp(QMainWindow):
                 val=pixel_value,
             )
         )
+        self._handle_cut_mode_mouse_motion(mouse_point, pos, True)
     
     def _refresh_canvas(self) -> None:
         # refresh using ViewModel; if no reader opened, nothing to do
@@ -398,6 +415,111 @@ class ImgReaderApp(QMainWindow):
         self.high_label.setText(f"{high_value:.3g}")
     
     # --- Cut handling methods ---
+
+    def _ensure_crosshair_items(self) -> None:
+        """Create the crosshair graphics items if they do not exist."""
+        if not hasattr(self, 'image_view'):
+            return
+
+        scene = self.image_view.scene
+        size = 14
+        line_len = 18
+
+        if self._crosshair_box_item is None:
+            self._crosshair_box_item = QGraphicsRectItem(-size / 2, -size / 2, size, size)
+            self._crosshair_box_item.setPen(self._crosshair_pen)
+            self._crosshair_box_item.setBrush(QBrush(Qt.GlobalColor.transparent))
+            self._crosshair_box_item.setZValue(200)
+            self._crosshair_box_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_box_item)
+
+        if self._crosshair_h_line is None:
+            self._crosshair_h_line = QGraphicsLineItem(-line_len / 2, 0, line_len / 2, 0)
+            self._crosshair_h_line.setPen(self._crosshair_pen)
+            self._crosshair_h_line.setZValue(200)
+            self._crosshair_h_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_h_line)
+
+        if self._crosshair_v_line is None:
+            self._crosshair_v_line = QGraphicsLineItem(0, -line_len / 2, 0, line_len / 2)
+            self._crosshair_v_line.setPen(self._crosshair_pen)
+            self._crosshair_v_line.setZValue(200)
+            self._crosshair_v_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_v_line)
+
+        for item in (self._crosshair_box_item, self._crosshair_h_line, self._crosshair_v_line):
+            if item is not None:
+                item.setVisible(False)
+
+    def _set_crosshair_visible(self, visible: bool, scene_pos: QPointF | None = None) -> None:
+        """Show or hide the crosshair overlay at the given scene position."""
+        if not hasattr(self, 'image_view'):
+            return
+        self._ensure_crosshair_items()
+        for item in (self._crosshair_box_item, self._crosshair_h_line, self._crosshair_v_line):
+            if item is None:
+                continue
+            if scene_pos is not None:
+                item.setPos(scene_pos)
+            item.setVisible(visible)
+
+    def _remove_preview_line(self) -> None:
+        """Remove the temporary preview line, if any."""
+        if self.preview_line is not None:
+            self.image_view.removeItem(self.preview_line)
+            self.preview_line = None
+
+    def _update_preview_line(self, mouse_point: QPointF | None) -> None:
+        """Update or hide the preview line while placing the second marker."""
+        if mouse_point is None or len(self.cut_markers) != 1:
+            self._remove_preview_line()
+            return
+
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2 = float(mouse_point.x())
+        y2 = float(mouse_point.y())
+
+        if self.preview_line is None:
+            pen = pg.mkPen(QColor(0, 210, 255), width=2, style=Qt.PenStyle.DotLine)
+            self.preview_line = pg.PlotDataItem(pen=pen)
+            self.image_view.addItem(self.preview_line)
+
+        self.preview_line.setData([x1, x2], [y1, y2])
+
+    def _handle_cut_mode_mouse_motion(self, mouse_point: QPointF | None, scene_pos: QPointF, inside_bounds: bool) -> None:
+        """Update overlays based on mouse motion when creating a cut."""
+        if not self.cut_mode_active:
+            self._set_crosshair_visible(False)
+            self._remove_preview_line()
+            return
+
+        if inside_bounds and mouse_point is not None:
+            self._set_crosshair_visible(True, scene_pos)
+            self._update_preview_line(mouse_point)
+        else:
+            self._set_crosshair_visible(False)
+            self._remove_preview_line()
+
+    def _create_marker(self, x: float, y: float, role: str) -> DraggableMarker:
+        """Create a draggable marker with styling for its role."""
+        label = "Start" if role == "start" else "End"
+        color = (90, 220, 130) if role == "start" else (230, 90, 150)
+        marker = DraggableMarker(x, y, size=15, color=color, label_text=label)
+        marker.set_view(self.image_view.getView())
+        marker.on_position_changed = self._on_marker_moved
+        marker.role = role
+        self.image_view.addItem(marker)
+        self.cut_markers.append(marker)
+        return marker
+
+    def _update_active_cut_data(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        """Persist updated coordinates back to the selected cut item."""
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data.update({'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
     
     def _on_make_cut_clicked(self) -> None:
         """Handle the 'Make Cut' button click."""
@@ -411,8 +533,9 @@ class ImgReaderApp(QMainWindow):
         if self.cut_mode_active:
             # Clear previous markers
             self._clear_cut_markers()
+            self._remove_preview_line()
             self.cuts_dock.make_cut_btn.setText("Cancel Cut")
-            self.status_label.setText("Click to place first marker, then click again for second marker")
+            self.status_label.setText("Cut mode: click to place START point (green), then END point (magenta)")
             
             # Connect click handler for placing markers
             if not hasattr(self.image_view.scene, '_cut_click_connected'):
@@ -422,6 +545,8 @@ class ImgReaderApp(QMainWindow):
             self._clear_cut_markers()
             self.cuts_dock.make_cut_btn.setText("Make Cut")
             self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+            self._remove_preview_line()
+            self._set_crosshair_visible(False)
     
     def _on_plot_clicked_for_cut(self, event) -> None:
         """Handle plot clicks when in cut mode."""
@@ -440,12 +565,12 @@ class ImgReaderApp(QMainWindow):
             return
         
         # Add draggable marker at click position
-        marker = DraggableMarker(x, y, size=15)
-        marker.set_view(self.image_view.getView())
-        marker.on_position_changed = self._on_marker_moved
-        self.image_view.addItem(marker)
-        self.cut_markers.append((x, y, marker))
-        
+        role = "start" if len(self.cut_markers) == 0 else "end"
+        self._create_marker(x, y, role)
+
+        if len(self.cut_markers) == 1:
+            self.status_label.setText("Start point set. Move the cursor to preview the line, then click to set the end point.")
+
         # If we have two markers, create the cut
         if len(self.cut_markers) == 2:
             self._create_cut_from_markers()
@@ -455,8 +580,8 @@ class ImgReaderApp(QMainWindow):
         if len(self.cut_markers) != 2:
             return
         
-        x1, y1, _ = self.cut_markers[0]
-        x2, y2, _ = self.cut_markers[1]
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2, y2 = self.cut_markers[1].get_data_pos()
         
         # Draw line between markers
         self.cut_line = pg.PlotDataItem(
@@ -474,6 +599,8 @@ class ImgReaderApp(QMainWindow):
         # Exit cut mode
         self.cut_mode_active = False
         self.cuts_dock.make_cut_btn.setText("Make Cut")
+        self._remove_preview_line()
+        self._set_crosshair_visible(False)
         
         # Add to cuts list
         cut_name = f"Cut {self.cuts_dock.cuts_list.count() + 1}"
@@ -484,7 +611,7 @@ class ImgReaderApp(QMainWindow):
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
         
-        self.status_label.setText(f"Cut created: {cut_name}")
+        self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
     
     def _compute_and_display_cut(self) -> None:
         """Compute the cut profile and update the display."""
@@ -579,26 +706,27 @@ class ImgReaderApp(QMainWindow):
     
     def _on_marker_moved(self, marker) -> None:
         """Handle marker position changes (dragging)."""
-        if len(self.cut_markers) == 2:
-            # Update stored coordinates
-            x1, y1 = self.cut_markers[0][2].get_data_pos()
-            x2, y2 = self.cut_markers[1][2].get_data_pos()
-            
-            # Update the line
-            if self.cut_line is not None:
-                self.cut_line.setData([x1, x2], [y1, y2])
-            
-            # Update stored coordinates
-            self.current_cut_coords = (x1, y1, x2, y2)
-            
-            # Recompute the cut
-            self._compute_and_display_cut()
+        if len(self.cut_markers) != 2:
+            return
+
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2, y2 = self.cut_markers[1].get_data_pos()
+
+        if self.cut_line is not None:
+            self.cut_line.setData([x1, x2], [y1, y2])
+
+        self.current_cut_coords = (x1, y1, x2, y2)
+        self._compute_and_display_cut()
+        self._update_active_cut_data(x1, y1, x2, y2)
     
     def _clear_cut_markers(self) -> None:
         """Remove all cut markers and lines from the plot."""
-        for _, _, marker in self.cut_markers:
+        for marker in self.cut_markers:
+            marker.cleanup()
             self.image_view.removeItem(marker)
         self.cut_markers.clear()
+        self._remove_preview_line()
+        self._set_crosshair_visible(False)
         
         if self.cut_line is not None:
             self.image_view.removeItem(self.cut_line)
@@ -651,12 +779,8 @@ class ImgReaderApp(QMainWindow):
         y2 = cut_data['y2']
         
         # Recreate draggable markers
-        for x, y in [(x1, y1), (x2, y2)]:
-            marker = DraggableMarker(x, y, size=15)
-            marker.set_view(self.image_view.getView())
-            marker.on_position_changed = self._on_marker_moved
-            self.image_view.addItem(marker)
-            self.cut_markers.append((x, y, marker))
+        self._create_marker(x1, y1, "start")
+        self._create_marker(x2, y2, "end")
         
         # Recreate line
         self.cut_line = pg.PlotDataItem(
