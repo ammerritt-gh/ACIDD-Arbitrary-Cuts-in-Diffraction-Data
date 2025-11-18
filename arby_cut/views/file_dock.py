@@ -13,8 +13,13 @@ def create_file_dock(parent) -> QDockWidget:
     parent so the rest of the application can update them.
     """
     dock = QDockWidget("File Information", parent)
+    dock.setObjectName("FileInformationDock")
     dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-    dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+    dock.setFeatures(
+        QDockWidget.DockWidgetFeature.DockWidgetMovable
+        | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        | QDockWidget.DockWidgetFeature.DockWidgetClosable
+    )
 
     widget = QWidget()
     layout = QVBoxLayout()

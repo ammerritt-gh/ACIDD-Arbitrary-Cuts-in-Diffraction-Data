@@ -9,8 +9,13 @@ from PySide6.QtCore import Qt
 
 def create_view_controls_dock(parent) -> QDockWidget:
     dock = QDockWidget("View Controls", parent)
+    dock.setObjectName("ViewControlsDock")
     dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.BottomDockWidgetArea)
-    dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+    dock.setFeatures(
+        QDockWidget.DockWidgetFeature.DockWidgetMovable
+        | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        | QDockWidget.DockWidgetFeature.DockWidgetClosable
+    )
 
     widget = QWidget()
     layout = QVBoxLayout()

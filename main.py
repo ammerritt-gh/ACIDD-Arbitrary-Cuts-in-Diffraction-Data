@@ -7,20 +7,44 @@ import os
 import sys
 import numpy as np
 import pyqtgraph as pg
+from typing import Any, Callable
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
-    QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu
+    QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
+    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
-from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent
+from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
 
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
+from arby_cut.views.cuts_dock import CutsDock
+from arby_cut.views.draggable_marker import DraggableMarker
+from arby_cut.views.cut_profile_dock import CutProfileDock
+from arby_cut.views.draggable_cut_line import DraggableCutLine
+
+
+class SelectableCutOverlayLine(pg.PlotCurveItem):
+    """Plot curve that notifies when clicked so cuts can be selected from the view."""
+
+    def __init__(self, cut_index: int, on_clicked: Callable[[int], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._cut_index = cut_index
+        self._on_clicked = on_clicked
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+    def mouseClickEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            if self._on_clicked is not None:
+                self._on_clicked(self._cut_index)
+            event.accept()
+            return
+        super().mouseClickEvent(event)
 
 
 class ImgReaderApp(QMainWindow):
@@ -29,6 +53,22 @@ class ImgReaderApp(QMainWindow):
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
     INTENSITY_MAX_VALUE = 10.0
+
+    # UI elements populated by dock factory helpers
+    image_view: Any
+    plot_item: Any
+    image_item: Any
+    cursor_label: QLabel
+    zoom_label: QLabel
+    status_label: QLabel
+    details_text: QTextEdit
+    low_slider: QSlider
+    high_slider: QSlider
+    low_entry: QLineEdit
+    high_entry: QLineEdit
+    low_label: QLabel
+    high_label: QLabel
+    linear_radio: QRadioButton
 
     def __init__(self) -> None:
         super().__init__()
@@ -41,6 +81,27 @@ class ImgReaderApp(QMainWindow):
         self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
         self._slider_update_in_progress = False
+
+        # Cut state
+        self.cut_mode_active = False
+        self.cut_markers: list[DraggableMarker] = []  # List of active marker items
+        self.cut_line: DraggableCutLine | None = None  # Line connecting the markers
+        self.current_cut_coords = None  # (x1, y1, x2, y2) in view coordinates
+        self.current_cut_image_coords = None  # (x1, y1, x2, y2) in image pixel space
+        self.cut_boxes = []  # Visual representation of integration boxes
+        self.preview_line = None  # Temporary preview line while placing markers
+        self.active_cut_index = -1
+        self.fix_horizontal = False
+        self.fix_vertical = False
+        self._suppress_marker_callback = False
+        self._crosshair_box_item = None
+        self._crosshair_h_line = None
+        self._crosshair_v_line = None
+        self._crosshair_pen = QPen(QColor(0, 220, 160))
+        self._crosshair_pen.setWidthF(1.2)
+        self._crosshair_pen.setCosmetic(True)
+        self.cut_overlays: list[dict[str, pg.GraphicsObject | None]] = []
+        self._cut_shortcuts: list[QShortcut] = []
         
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
@@ -50,23 +111,133 @@ class ImgReaderApp(QMainWindow):
         self.file_dock = create_file_dock(self)
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
+        self.cuts_dock = CutsDock(self)
+        self.cut_profile_dock = CutProfileDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
+        self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
+        self._dock_widgets = [
+            self.file_dock,
+            self.plot_dock,
+            self.view_controls_dock,
+            self.cuts_dock,
+            self.cut_profile_dock,
+        ]
+        self._install_dock_window_hooks()
 
-        # Prefer the plot dock to be the prominent central area: resize docks
+        # Prefer the plot dock to be the prominent central area: arrange docks
         try:
-            # Make file dock narrow, plot dock take most horizontal space
-            self.resizeDocks([self.file_dock, self.plot_dock], [220, max(400, self.width() - 220)], Qt.Horizontal)
-            # Make view controls shorter vertically compared with plot area
-            self.resizeDocks([self.plot_dock, self.view_controls_dock], [max(400, self.height() - 160), 160], Qt.Vertical)
+            self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
+            self.splitDockWidget(self.file_dock, self.plot_dock, Qt.Orientation.Horizontal)
+            self.splitDockWidget(self.plot_dock, self.cut_profile_dock, Qt.Orientation.Vertical)
+            self.resizeDocks(
+                [self.file_dock, self.plot_dock],
+                [260, max(500, self.width() - 260)],
+                Qt.Orientation.Horizontal,
+            )
+            self.resizeDocks(
+                [self.plot_dock, self.cut_profile_dock],
+                [max(500, self.height() - 240), 240],
+                Qt.Orientation.Vertical,
+            )
         except Exception:
             # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
             pass
-        
+
+        self._initial_dock_state = self.saveState()
+
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         
+        # Wire up cuts dock signals
+        self._connect_cuts_signals()
+        
         # Create menu bar for restoring docks
         self._create_menu_bar()
+        self._register_shortcuts()
+    
+    def _connect_cuts_signals(self) -> None:
+        """Connect signals from the cuts dock."""
+        self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
+        self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
+        self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
+        self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
+        self.cuts_dock.cut_selected.connect(self._on_cut_selected)
+        self.cuts_dock.fix_horizontal_changed.connect(self._on_fix_horizontal_changed)
+        self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
+
+    def _register_shortcuts(self) -> None:
+        """Register hotkeys for deselecting and selecting cuts."""
+        self._cut_shortcuts.clear()
+
+        space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        space_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        space_shortcut.activated.connect(self._handle_space_shortcut)
+        self._cut_shortcuts.append(space_shortcut)
+
+        for idx in range(9):
+            key = Qt.Key.Key_1 + idx
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+            shortcut.activated.connect(lambda *, i=idx: self._handle_cut_index_shortcut(i))
+            self._cut_shortcuts.append(shortcut)
+
+        toggle_shortcut = QShortcut(QKeySequence(Qt.Key.Key_C), self)
+        toggle_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        toggle_shortcut.activated.connect(self._handle_cut_toggle_shortcut)
+        self._cut_shortcuts.append(toggle_shortcut)
+
+    def _install_dock_window_hooks(self) -> None:
+        for dock in self._dock_widgets:
+            dock.topLevelChanged.connect(lambda floating, d=dock: self._configure_floating_dock(d, floating))
+            self._configure_floating_dock(dock, dock.isFloating())
+
+    def _configure_floating_dock(self, dock: QDockWidget, floating: bool) -> None:
+        dock.setWindowFlag(Qt.WindowType.Tool, False)
+        dock.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
+        dock.setWindowFlag(Qt.WindowType.Window, floating)
+        dock.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, floating)
+        dock.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, floating)
+        dock.show()
+
+    def _handle_space_shortcut(self) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._clear_active_cut_selection()
+
+    def _handle_cut_index_shortcut(self, index: int) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._select_cut_by_index(index)
+
+    def _handle_cut_toggle_shortcut(self) -> None:
+        if self._shortcut_focus_blocked():
+            return
+        self._on_make_cut_clicked()
+
+    def _shortcut_focus_blocked(self) -> bool:
+        focus = QApplication.focusWidget()
+        return isinstance(focus, (QLineEdit, QTextEdit, QAbstractSpinBox))
+
+    def _select_cut_by_index(self, index: int) -> None:
+        if 0 <= index < self.cuts_dock.cuts_list.count():
+            self.cuts_dock.cuts_list.setCurrentRow(index)
+
+    def _on_cut_overlay_clicked(self, index: int) -> None:
+        self._select_cut_by_index(index)
+
+    def _bind_overlay_click(self, item: pg.GraphicsObject, index: int) -> None:
+        item.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+
+        def handle(event) -> None:  # type: ignore[override]
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._on_cut_overlay_clicked(index)
+                event.accept()
+            else:
+                event.ignore()
+
+        item.mousePressEvent = handle  # type: ignore[assignment]
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -79,6 +250,92 @@ class ImgReaderApp(QMainWindow):
         view_menu.addAction(self.file_dock.toggleViewAction())
         view_menu.addAction(self.plot_dock.toggleViewAction())
         view_menu.addAction(self.view_controls_dock.toggleViewAction())
+        view_menu.addAction(self.cut_profile_dock.toggleViewAction())
+        view_menu.addAction(self.cuts_dock.toggleViewAction())
+
+        restore_layout_action = QAction("Restore Dock Layout", self)
+        restore_layout_action.triggered.connect(self._restore_dock_layout)
+        view_menu.addAction(restore_layout_action)
+
+        toggle_fullscreen_action = QAction("Toggle Fullscreen", self)
+        toggle_fullscreen_action.triggered.connect(self._toggle_fullscreen)
+        view_menu.addAction(toggle_fullscreen_action)
+
+    def _restore_dock_layout(self) -> None:
+        try:
+            self.restoreState(self._initial_dock_state)
+        except Exception:
+            # Fallback: ensure all docks are visible if state restoration fails
+            for child in self.findChildren(QDockWidget):
+                child.show()
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        key = event.key()
+        if key == Qt.Key.Key_Space:
+            if not self._shortcut_focus_blocked():
+                self._handle_space_shortcut()
+            event.accept()
+            return
+
+        if Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
+            if not self._shortcut_focus_blocked():
+                index = key - Qt.Key.Key_1
+                self._handle_cut_index_shortcut(index)
+            event.accept()
+            return
+
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if not self._shortcut_focus_blocked():
+                dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)
+                dy = -1 if key == Qt.Key.Key_Up else (1 if key == Qt.Key.Key_Down else 0)
+                self._nudge_active_cut(dx, dy)
+            event.accept()
+            return
+
+        super().keyPressEvent(event)
+    
+    def _on_fix_horizontal_changed(self, checked: bool) -> None:
+        """Update horizontal constraint flag and reapply if needed."""
+        if self.active_cut_index < 0:
+            if checked:
+                self.cuts_dock.set_horizontal_checked(False)
+            self.fix_horizontal = False
+            return
+
+        self.fix_horizontal = checked
+        if checked:
+            # Vertical must be cleared because the dock suppresses its signal when forcing it off.
+            if self.fix_vertical:
+                self.fix_vertical = False
+                self.cuts_dock.set_vertical_checked(False)
+            self._enforce_axis_constraints()
+            if len(self.cut_markers) == 2:
+                self._on_marker_moved(None)
+        self._persist_active_cut_constraints()
+    
+    def _on_fix_vertical_changed(self, checked: bool) -> None:
+        """Update vertical constraint flag and reapply if needed."""
+        if self.active_cut_index < 0:
+            if checked:
+                self.cuts_dock.set_vertical_checked(False)
+            self.fix_vertical = False
+            return
+
+        self.fix_vertical = checked
+        if checked:
+            if self.fix_horizontal:
+                self.fix_horizontal = False
+                self.cuts_dock.set_horizontal_checked(False)
+            self._enforce_axis_constraints()
+            if len(self.cut_markers) == 2:
+                self._on_marker_moved(None)
+        self._persist_active_cut_constraints()
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
@@ -246,10 +503,12 @@ class ImgReaderApp(QMainWindow):
             data = self.vm.get_data()
         except Exception:
             self.cursor_label.setText("Load an image to inspect pixels.")
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
 
         width, height = self.vm.image_size
         if width == 0 or height == 0:
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
         
         # Get mouse position in scene coordinates
@@ -257,19 +516,25 @@ class ImgReaderApp(QMainWindow):
             mouse_point = self.image_view.getView().mapSceneToView(pos)
             # PyQtGraph coordinates after transpose: x is column, y is row
             # We displayed data.T, so view coordinates map directly to data indices
-            x = int(mouse_point.x())
-            y = int(mouse_point.y())
+            x_float = float(mouse_point.x())
+            y_float = float(mouse_point.y())
+            x = int(x_float)
+            y = int(y_float)
         else:
+            self._handle_cut_mode_mouse_motion(None, pos, False)
             return
-        
-        if not (0 <= x < width and 0 <= y < height):
+        inside_bounds = 0 <= x < width and 0 <= y < height
+
+        if not inside_bounds:
             self.cursor_label.setText("Outside image bounds.")
+            self._handle_cut_mode_mouse_motion(mouse_point, pos, False)
             return
-        
+
         try:
             pixel_value, coords = self.vm.get_pixel_info(x, y)
         except Exception as exc:
             self.cursor_label.setText(f"Error reading pixel: {exc}")
+            self._handle_cut_mode_mouse_motion(mouse_point, pos, True)
             return
 
         self.cursor_label.setText(
@@ -282,6 +547,7 @@ class ImgReaderApp(QMainWindow):
                 val=pixel_value,
             )
         )
+        self._handle_cut_mode_mouse_motion(mouse_point, pos, True)
     
     def _refresh_canvas(self) -> None:
         # refresh using ViewModel; if no reader opened, nothing to do
@@ -371,6 +637,727 @@ class ImgReaderApp(QMainWindow):
     def _update_intensity_labels(self, low_value: float, high_value: float) -> None:
         self.low_label.setText(f"{low_value:.3g}")
         self.high_label.setText(f"{high_value:.3g}")
+    
+    # --- Cut handling methods ---
+
+    def _ensure_crosshair_items(self) -> None:
+        """Create the crosshair graphics items if they do not exist."""
+        if not hasattr(self, 'image_view'):
+            return
+
+        scene = self.image_view.scene
+        size = 14
+        line_len = 18
+
+        if self._crosshair_box_item is None:
+            self._crosshair_box_item = QGraphicsRectItem(-size / 2, -size / 2, size, size)
+            self._crosshair_box_item.setPen(self._crosshair_pen)
+            self._crosshair_box_item.setBrush(QBrush(Qt.GlobalColor.transparent))
+            self._crosshair_box_item.setZValue(200)
+            self._crosshair_box_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_box_item)
+
+        if self._crosshair_h_line is None:
+            self._crosshair_h_line = QGraphicsLineItem(-line_len / 2, 0, line_len / 2, 0)
+            self._crosshair_h_line.setPen(self._crosshair_pen)
+            self._crosshair_h_line.setZValue(200)
+            self._crosshair_h_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_h_line)
+
+        if self._crosshair_v_line is None:
+            self._crosshair_v_line = QGraphicsLineItem(0, -line_len / 2, 0, line_len / 2)
+            self._crosshair_v_line.setPen(self._crosshair_pen)
+            self._crosshair_v_line.setZValue(200)
+            self._crosshair_v_line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            scene.addItem(self._crosshair_v_line)
+
+        for item in (self._crosshair_box_item, self._crosshair_h_line, self._crosshair_v_line):
+            if item is not None:
+                item.setVisible(False)
+
+    def _set_crosshair_visible(self, visible: bool, scene_pos: QPointF | None = None) -> None:
+        """Show or hide the crosshair overlay at the given scene position."""
+        if not hasattr(self, 'image_view'):
+            return
+        self._ensure_crosshair_items()
+        for item in (self._crosshair_box_item, self._crosshair_h_line, self._crosshair_v_line):
+            if item is None:
+                continue
+            if scene_pos is not None:
+                item.setPos(scene_pos)
+            item.setVisible(visible)
+
+    def _remove_preview_line(self) -> None:
+        """Remove the temporary preview line, if any."""
+        if self.preview_line is not None:
+            self._remove_plot_item(self.preview_line)
+            self.preview_line = None
+    
+    def _plot_view(self):
+        if not hasattr(self, 'image_view'):
+            raise RuntimeError("Image view has not been initialized")
+        return self.image_view.getView()
+    
+    def _add_plot_item(self, item: QGraphicsItem | pg.GraphicsObject | None) -> None:
+        if item is None or not hasattr(self, 'image_view'):
+            return
+        self._plot_view().addItem(item)
+    
+    def _remove_plot_item(self, item: QGraphicsItem | pg.GraphicsObject | None) -> None:
+        if item is None or not hasattr(self, 'image_view'):
+            return
+        self._plot_view().removeItem(item)
+
+    def _add_marker_graphic(self, marker: DraggableMarker) -> None:
+        if not hasattr(self, 'image_view'):
+            return
+        view = self.image_view.getView()
+        marker.set_view(view)
+        scene = view.scene()
+        if scene is not None:
+            scene.addItem(marker)
+
+    @staticmethod
+    def _remove_marker_graphic(marker: DraggableMarker) -> None:
+        scene = marker.scene()
+        if scene is not None:
+            scene.removeItem(marker)
+
+    def _cut_color_for_index(self, index: int) -> QColor:
+        base_color = pg.intColor(index, hues=12, values=1, alpha=255)
+        return QColor(base_color.red(), base_color.green(), base_color.blue())
+
+    def _cut_color_from_data(self, cut_data: dict[str, Any] | None, index: int) -> QColor:
+        if cut_data is not None:
+            stored_color = cut_data.get('color')
+            if isinstance(stored_color, str):
+                color = QColor(stored_color)
+                if color.isValid():
+                    return color
+            color = self._cut_color_for_index(index)
+            cut_data['color'] = color.name()
+            return color
+        return self._cut_color_for_index(index)
+
+    def _color_for_cut_index(self, index: int) -> QColor:
+        if index < 0 or index >= self.cuts_dock.cuts_list.count():
+            return self._cut_color_for_index(max(index, 0))
+        color = self.cuts_dock.get_cut_color(index)
+        if color is not None:
+            return color
+        item = self.cuts_dock.cuts_list.item(index)
+        cut_data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return self._cut_color_from_data(cut_data, index)
+
+    def _style_active_cut_line(self) -> None:
+        if self.cut_line is None or self.active_cut_index < 0:
+            return
+        color = self._color_for_cut_index(self.active_cut_index)
+        pen = pg.mkPen(color, width=3.5, style=Qt.PenStyle.DashLine)
+        self.cut_line.setPen(pen)
+        self.cut_line.setZValue(95)
+
+    def _apply_active_marker_styles(self) -> None:
+        if len(self.cut_markers) != 2 or self.active_cut_index < 0:
+            return
+        color = self._color_for_cut_index(self.active_cut_index)
+        self.cut_markers[0].set_marker_color(color, fill_opacity=180, hollow=False)
+        self.cut_markers[1].set_marker_color(color, fill_opacity=40, hollow=True)
+
+    def _create_overlay_marker(
+        self,
+        x: float,
+        y: float,
+        color: QColor,
+        *,
+        filled: bool,
+        size: float = 8.0,
+        z_offset: float = 0.0,
+    ) -> pg.ScatterPlotItem:
+        pen_width = 1.8 if filled else 1.4
+        pen = pg.mkPen(color, width=pen_width)
+        if filled:
+            brush_color = QColor(color)
+            brush_color.setAlpha(170)
+        else:
+            brush_color = QColor(255, 255, 255, 0)
+        marker = pg.ScatterPlotItem(
+            [x],
+            [y],
+            symbol='o',
+            size=size,
+            pen=pen,
+            brush=pg.mkBrush(brush_color),
+        )
+        marker.setOpacity(0.9 if filled else 0.85)
+        marker.setZValue(6 + z_offset)
+        marker.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._add_plot_item(marker)
+        return marker
+
+    def _refresh_marker_positions(self) -> None:
+        for marker in self.cut_markers:
+            marker.refresh_scene_position()
+
+    def _on_view_range_changed(self, *_: Any) -> None:
+        if not self.cut_markers:
+            return
+        self._refresh_marker_positions()
+
+    def _set_cut_line_enabled(self, enabled: bool) -> None:
+        if self.cut_line is not None:
+            self.cut_line.set_enabled(enabled)
+
+    def _update_view_mouse_mode(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        view = self.image_view.getView()
+        has_active_cut = self.active_cut_index >= 0
+        view.setMouseEnabled(x=not has_active_cut, y=not has_active_cut)
+        self._set_cut_line_enabled(has_active_cut)
+
+    def _update_preview_line(self, mouse_point: QPointF | None) -> None:
+        """Update or hide the preview line while placing the second marker."""
+        if mouse_point is None or len(self.cut_markers) != 1:
+            self._remove_preview_line()
+            return
+
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2 = float(mouse_point.x())
+        y2 = float(mouse_point.y())
+
+        if self.preview_line is None:
+            pen = pg.mkPen(QColor(0, 210, 255), width=2, style=Qt.PenStyle.DotLine)
+            self.preview_line = pg.PlotDataItem(pen=pen)
+            self._add_plot_item(self.preview_line)
+
+        self.preview_line.setData([x1, x2], [y1, y2])
+
+    def _handle_cut_mode_mouse_motion(self, mouse_point: QPointF | None, scene_pos: QPointF, inside_bounds: bool) -> None:
+        """Update overlays based on mouse motion when creating a cut."""
+        if not self.cut_mode_active:
+            self._set_crosshair_visible(False)
+            self._remove_preview_line()
+            return
+
+        if inside_bounds and mouse_point is not None:
+            self._set_crosshair_visible(True, scene_pos)
+            self._update_preview_line(mouse_point)
+        else:
+            self._set_crosshair_visible(False)
+            self._remove_preview_line()
+
+    def _create_marker(self, x: float, y: float, role: str) -> DraggableMarker:
+        """Create a draggable marker with styling for its role."""
+        color = (90, 220, 130) if role == "start" else (230, 90, 150)
+        marker = DraggableMarker(x, y, size=15, color=color)
+        marker.on_position_changed = self._on_marker_moved
+        marker.role = role
+        self._add_marker_graphic(marker)
+        self.cut_markers.append(marker)
+        return marker
+
+    def _update_active_cut_data(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        """Persist updated coordinates back to the selected cut item."""
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data.update({'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+    
+    def _on_make_cut_clicked(self) -> None:
+        """Handle the 'Make Cut' button click."""
+        if not self.vm.model.is_open():
+            QMessageBox.warning(self, "No Image", "Please load an image first.")
+            return
+        
+        # Toggle cut mode
+        self.cut_mode_active = not self.cut_mode_active
+        
+        if self.cut_mode_active:
+            # Clear previous markers
+            self._clear_cut_markers()
+            self._remove_preview_line()
+            self.cuts_dock.make_cut_btn.setText("Cancel Cut")
+            self.status_label.setText("Cut mode: click to place START point (green), then END point (magenta)")
+            
+            # Connect click handler for placing markers
+            if not hasattr(self.image_view.scene, '_cut_click_connected'):
+                self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
+                self.image_view.scene._cut_click_connected = True
+        else:
+            self._clear_cut_markers()
+            self.cuts_dock.make_cut_btn.setText("Make Cut")
+            self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+            self._remove_preview_line()
+            self._set_crosshair_visible(False)
+    
+    def _on_plot_clicked_for_cut(self, event) -> None:
+        """Handle plot clicks when in cut mode."""
+        if not self.cut_mode_active:
+            return
+        
+        # Get click position in data coordinates
+        pos = event.scenePos()
+        mouse_point = self.image_view.getView().mapSceneToView(pos)
+        x = float(mouse_point.x())
+        y = float(mouse_point.y())
+        
+        # Check if click is within image bounds
+        width, height = self.vm.image_size
+        if not (0 <= x < width and 0 <= y < height):
+            return
+        
+        # Add draggable marker at click position
+        role = "start" if len(self.cut_markers) == 0 else "end"
+        self._create_marker(x, y, role)
+
+        if len(self.cut_markers) == 1:
+            self.status_label.setText("Start point set. Move the cursor to preview the line, then click to set the end point.")
+
+        # If we have two markers, create the cut
+        if len(self.cut_markers) == 2:
+            self._create_cut_from_markers()
+    
+    def _create_cut_from_markers(self) -> None:
+        """Create and compute a cut from the two placed markers."""
+        if len(self.cut_markers) != 2:
+            return
+        
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2, y2 = self.cut_markers[1].get_data_pos()
+        
+        # Draw line between markers
+        pen = pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        self.cut_line = DraggableCutLine(
+            self.image_view.getView(),
+            on_dragged=self._on_cut_line_dragged,
+            pen=pen,
+        )
+        self.cut_line.setData([x1, x2], [y1, y2])
+        self._add_plot_item(self.cut_line)
+        
+        # Store current cut coordinates
+        self.current_cut_coords = (x1, y1, x2, y2)
+        
+        # Compute and display the cut
+        self._compute_and_display_cut()
+        
+        # Exit cut mode
+        self.cut_mode_active = False
+        self.cuts_dock.make_cut_btn.setText("Make Cut")
+        self._remove_preview_line()
+        self._set_crosshair_visible(False)
+        
+        # Add to cuts list
+        new_index = self.cuts_dock.cuts_list.count()
+        cut_color = self._cut_color_for_index(new_index)
+        cut_name = f"Cut {new_index + 1}"
+        cut_data = {
+            'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+            'bin_size': self.cuts_dock.get_bin_size(),
+            'step_size': self.cuts_dock.get_step_size(),
+            'color': cut_color.name(),
+            'fix_horizontal': self.fix_horizontal,
+            'fix_vertical': self.fix_vertical,
+        }
+        self.cuts_dock.add_cut_to_list(cut_name, cut_data)
+        self.cuts_dock.set_cut_color(new_index, cut_color)
+        self.active_cut_index = new_index
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
+
+        self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
+        self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
+    
+    def _compute_and_display_cut(self) -> None:
+        """Compute the cut profile and update the display."""
+        if self.current_cut_coords is None:
+            return
+        
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_size = self.cuts_dock.get_bin_size()
+        step_size = self.cuts_dock.get_step_size()
+        
+        # Compute cut using ViewModel
+        bin_numbers, intensities = self.vm.compute_cut(
+            x1, y1, x2, y2, bin_size, step_size
+        )
+        
+        # Update the cut plot
+        self.cut_profile_dock.update_cut_plot(bin_numbers, intensities)
+        
+        # Update visual representation of integration boxes
+        self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
+    
+    def _update_cut_boxes_visualization(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        bin_size: float,
+        step_size: float
+    ) -> None:
+        """Draw rectangles showing the integration boxes."""
+        # Clear previous boxes
+        for box in self.cut_boxes:
+            self._remove_plot_item(box)
+        self.cut_boxes.clear()
+        
+        # Calculate line parameters
+        dx = x2 - x1
+        dy = y2 - y1
+        line_length = np.sqrt(dx**2 + dy**2)
+        
+        if line_length < 1e-6:
+            return
+        
+        # Unit vectors
+        ux = dx / line_length
+        uy = dy / line_length
+        px = -uy
+        py = ux
+        
+        # Number of bins
+        num_bins = max(1, int(np.ceil(line_length / step_size)))
+        
+        # Draw each box (limit to reasonable number for performance)
+        max_boxes_to_draw = 50
+        step_for_drawing = max(1, num_bins // max_boxes_to_draw)
+        
+        for bin_idx in range(0, min(num_bins, max_boxes_to_draw * step_for_drawing), step_for_drawing):
+            t = (bin_idx + 0.5) * step_size
+            if t > line_length:
+                break
+            
+            center_x = x1 + t * ux
+            center_y = y1 + t * uy
+            
+            # Create box corners
+            half_length = step_size / 2.0
+            half_width = bin_size / 2.0
+            
+            corners_x = [
+                center_x - half_length * ux - half_width * px,
+                center_x + half_length * ux - half_width * px,
+                center_x + half_length * ux + half_width * px,
+                center_x - half_length * ux + half_width * px,
+                center_x - half_length * ux - half_width * px,  # Close the box
+            ]
+            corners_y = [
+                center_y - half_length * uy - half_width * py,
+                center_y + half_length * uy - half_width * py,
+                center_y + half_length * uy + half_width * py,
+                center_y - half_length * uy + half_width * py,
+                center_y - half_length * uy - half_width * py,  # Close the box
+            ]
+            
+            # Draw box
+            box = pg.PlotDataItem(
+                corners_x, corners_y,
+                pen=pg.mkPen('y', width=1, style=Qt.PenStyle.DotLine)
+            )
+            self._add_plot_item(box)
+            self.cut_boxes.append(box)
+    
+    def _on_marker_moved(self, marker) -> None:
+        """Handle marker position changes (dragging)."""
+        if self._suppress_marker_callback:
+            return
+
+        if len(self.cut_markers) != 2:
+            return
+
+        if marker is not None and (self.fix_horizontal or self.fix_vertical):
+            self._apply_axis_constraints(marker)
+
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2, y2 = self.cut_markers[1].get_data_pos()
+
+        if self.cut_line is not None:
+            self.cut_line.setData([x1, x2], [y1, y2])
+
+        self.current_cut_coords = (x1, y1, x2, y2)
+        self._compute_and_display_cut()
+        self._update_active_cut_data(x1, y1, x2, y2)
+        self._rebuild_cut_overlays()
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
+
+    def _translate_active_cut(self, dx: float, dy: float) -> None:
+        if len(self.cut_markers) != 2 or (dx == 0 and dy == 0):
+            return
+
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            for marker in self.cut_markers:
+                x, y = marker.get_data_pos()
+                marker.set_data_pos(x + dx, y + dy)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+
+        self._on_marker_moved(None)
+
+    def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
+        """Translate both markers when the cut line is dragged."""
+        self._translate_active_cut(dx, dy)
+
+    def _nudge_active_cut(self, dx: float, dy: float) -> None:
+        if self.active_cut_index < 0:
+            return
+        self._translate_active_cut(dx, dy)
+
+    def _apply_axis_constraints(self, moving_marker: DraggableMarker) -> None:
+        """Force only the dragged marker to respect horizontal/vertical locks."""
+        if len(self.cut_markers) != 2 or not (self.fix_horizontal or self.fix_vertical):
+            return
+
+        if moving_marker not in self.cut_markers:
+            return
+
+        anchor_marker = self.cut_markers[1] if moving_marker is self.cut_markers[0] else self.cut_markers[0]
+        anchor_x, anchor_y = anchor_marker.get_data_pos()
+        move_x, move_y = moving_marker.get_data_pos()
+
+        if self.fix_vertical:
+            move_x = anchor_x
+        if self.fix_horizontal:
+            move_y = anchor_y
+
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            moving_marker.set_data_pos(move_x, move_y)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+
+    def _enforce_axis_constraints(self) -> None:
+        if len(self.cut_markers) != 2:
+            return
+        if not (self.fix_horizontal or self.fix_vertical):
+            return
+        # Use the end marker as the moving point so the start point remains the anchor.
+        self._apply_axis_constraints(self.cut_markers[1])
+
+    def _persist_active_cut_constraints(self) -> None:
+        if self.active_cut_index < 0:
+            return
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data['fix_horizontal'] = self.fix_horizontal
+        cut_data['fix_vertical'] = self.fix_vertical
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+
+    def _reset_constraint_state(self) -> None:
+        self.fix_horizontal = False
+        self.fix_vertical = False
+        self.cuts_dock.set_horizontal_checked(False)
+        self.cuts_dock.set_vertical_checked(False)
+
+    def _apply_cut_constraint_state(self, cut_data: dict[str, Any]) -> None:
+        horizontal = bool(cut_data.get('fix_horizontal', False))
+        vertical = bool(cut_data.get('fix_vertical', False))
+        if horizontal and vertical:
+            vertical = False
+        self.fix_horizontal = horizontal
+        self.fix_vertical = vertical
+        self.cuts_dock.set_horizontal_checked(horizontal)
+        self.cuts_dock.set_vertical_checked(vertical)
+    
+    def _clear_cut_markers(self) -> None:
+        """Remove all cut markers and lines from the plot."""
+        for marker in self.cut_markers:
+            marker.cleanup()
+            self._remove_marker_graphic(marker)
+        self.cut_markers.clear()
+        self._remove_preview_line()
+        self._set_crosshair_visible(False)
+        
+        if self.cut_line is not None:
+            self._remove_plot_item(self.cut_line)
+            self.cut_line = None
+        
+        # Clear integration boxes
+        for box in self.cut_boxes:
+            self._remove_plot_item(box)
+        self.cut_boxes.clear()
+
+    def _clear_cut_overlays(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        for overlay in self.cut_overlays:
+            line = overlay.get("line")
+            label = overlay.get("label")
+            start_marker = overlay.get("start_marker")
+            end_marker = overlay.get("end_marker")
+            if line is not None:
+                self._remove_plot_item(line)
+            if label is not None:
+                self._remove_plot_item(label)
+            if start_marker is not None:
+                self._remove_plot_item(start_marker)
+            if end_marker is not None:
+                self._remove_plot_item(end_marker)
+        self.cut_overlays.clear()
+
+    def _rebuild_cut_overlays(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        self._clear_cut_overlays()
+        cut_count = self.cuts_dock.cuts_list.count()
+        for idx in range(cut_count):
+            item = self.cuts_dock.cuts_list.item(idx)
+            if item is None:
+                continue
+            cut_data = item.data(Qt.ItemDataRole.UserRole) or {}
+            x1 = cut_data.get('x1')
+            y1 = cut_data.get('y1')
+            x2 = cut_data.get('x2')
+            y2 = cut_data.get('y2')
+            if None in (x1, y1, x2, y2):
+                continue
+            assert x1 is not None and y1 is not None and x2 is not None and y2 is not None
+            x1f = float(x1)
+            y1f = float(y1)
+            x2f = float(x2)
+            y2f = float(y2)
+
+            is_active = idx == self.active_cut_index
+            color = self._cut_color_from_data(cut_data, idx)
+            self.cuts_dock.set_cut_color(idx, color)
+
+            overlay_line: SelectableCutOverlayLine | None = None
+            start_marker = None
+            end_marker = None
+
+            if not is_active:
+                pen = pg.mkPen(color, width=2.2)
+                overlay_line = SelectableCutOverlayLine(
+                    idx,
+                    self._on_cut_overlay_clicked,
+                    pen=pen,
+                    x=[x1f, x2f],
+                    y=[y1f, y2f],
+                )
+                overlay_line.setZValue(1.5)
+                self._add_plot_item(overlay_line)
+
+                start_marker = self._create_overlay_marker(x1f, y1f, color, filled=True, size=7.5)
+                end_marker = self._create_overlay_marker(x2f, y2f, color, filled=False, size=7.5)
+
+            label = pg.TextItem(text=str(idx + 1), color=color)
+            mid_x = (x1f + x2f) / 2.0
+            mid_y = (y1f + y2f) / 2.0
+            label.setPos(mid_x + 4, mid_y + 4)
+            label.setZValue((overlay_line.zValue() + 1) if overlay_line is not None else 3.0)
+            label.setOpacity(0.95 if is_active else 0.75)
+            self._bind_overlay_click(label, idx)
+            self._add_plot_item(label)
+
+            self.cut_overlays.append(
+                {
+                    'line': overlay_line,
+                    'label': label,
+                    'start_marker': start_marker,
+                    'end_marker': end_marker,
+                }
+            )
+
+            if start_marker is not None:
+                self._bind_overlay_click(start_marker, idx)
+            if end_marker is not None:
+                self._bind_overlay_click(end_marker, idx)
+
+    def _clear_active_cut_selection(self) -> None:
+        """Clear the current cut selection and associated visuals."""
+        self.cuts_dock.cuts_list.clearSelection()
+        self.cuts_dock.cuts_list.setCurrentRow(-1)
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.active_cut_index = -1
+        self.cut_profile_dock.clear_plot()
+        self._reset_constraint_state()
+        self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
+    
+    def _on_delete_cut_clicked(self) -> None:
+        """Handle deletion of the selected cut."""
+        cut_data = self.cuts_dock.get_current_cut_data()
+        if cut_data is None:
+            return
+        
+        # Remove from list
+        self.cuts_dock.remove_current_cut()
+        if self.cuts_dock.cuts_list.count() == 0:
+            self.active_cut_index = -1
+        
+        # Clear markers and plot if this was the active cut
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.cut_profile_dock.update_cut_plot(np.array([]), np.array([]))
+        if self.cuts_dock.cuts_list.count() == 0:
+            self._reset_constraint_state()
+        
+        self.status_label.setText("Cut deleted")
+        self._rebuild_cut_overlays()
+        if self.cuts_dock.cuts_list.count() == 0:
+            self.active_cut_index = -1
+        self._update_view_mouse_mode()
+    
+    def _on_bin_size_changed(self, value: float) -> None:
+        """Handle bin size change."""
+        if self.current_cut_coords is not None:
+            self._compute_and_display_cut()
+    
+    def _on_step_size_changed(self, value: float) -> None:
+        """Handle step size change."""
+        if self.current_cut_coords is not None:
+            self._compute_and_display_cut()
+    
+    def _on_cut_selected(self, index: int) -> None:
+        """Handle selection of a cut from the list."""
+        cut_data = self.cuts_dock.get_current_cut_data()
+        if cut_data is None:
+            return
+        self.active_cut_index = index
+        self._apply_cut_constraint_state(cut_data)
+        
+        # Clear existing markers
+        self._clear_cut_markers()
+        
+        # Restore cut coordinates
+        x1 = cut_data['x1']
+        y1 = cut_data['y1']
+        x2 = cut_data['x2']
+        y2 = cut_data['y2']
+        
+        # Recreate draggable markers
+        self._create_marker(x1, y1, "start")
+        self._create_marker(x2, y2, "end")
+        
+        # Recreate line
+        pen = pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        self.cut_line = DraggableCutLine(
+            self.image_view.getView(),
+            on_dragged=self._on_cut_line_dragged,
+            pen=pen,
+        )
+        self.cut_line.setData([x1, x2], [y1, y2])
+        self._add_plot_item(self.cut_line)
+        self._style_active_cut_line()
+        self._apply_active_marker_styles()
+        
+        # Store coordinates and recompute
+        self.current_cut_coords = (x1, y1, x2, y2)
+        self._compute_and_display_cut()
+        self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
     
     @staticmethod
     def _normalize_image(

@@ -9,8 +9,13 @@ import pyqtgraph as pg
 
 def create_plot_dock(parent) -> QDockWidget:
     dock = QDockWidget("Image Display", parent)
+    dock.setObjectName("ImageDisplayDock")
     dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-    dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+    dock.setFeatures(
+        QDockWidget.DockWidgetFeature.DockWidgetMovable
+        | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        | QDockWidget.DockWidgetFeature.DockWidgetClosable
+    )
 
     widget = QWidget()
     layout = QVBoxLayout()
@@ -46,7 +51,7 @@ def create_plot_dock(parent) -> QDockWidget:
     parent.image_item = parent.image_view.getImageItem()
     
     # Connect mouse events
-    parent.image_view.scene.sigMouseMoved.connect(parent.on_canvas_motion)
+    parent.image_view.scene.sigMouseMoved.connect(parent.on_canvas_motion)  # type: ignore[attr-defined]
     
     layout.addWidget(parent.image_view)
 
