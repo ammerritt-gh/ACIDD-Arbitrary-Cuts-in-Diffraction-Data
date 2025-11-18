@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
     QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
-    QGraphicsLineItem, QGraphicsRectItem
+    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush
@@ -63,7 +63,7 @@ class ImgReaderApp(QMainWindow):
         self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
         self._slider_update_in_progress = False
-        
+
         # Cut state
         self.cut_mode_active = False
         self.cut_markers: list[DraggableMarker] = []  # List of active marker items
@@ -75,14 +75,13 @@ class ImgReaderApp(QMainWindow):
         self.fix_horizontal = False
         self.fix_vertical = False
         self._suppress_marker_callback = False
-        self._saved_dock_state = None
-        self._maximized_dock = None
         self._crosshair_box_item = None
         self._crosshair_h_line = None
         self._crosshair_v_line = None
         self._crosshair_pen = QPen(QColor(0, 220, 160))
         self._crosshair_pen.setWidthF(1.2)
         self._crosshair_pen.setCosmetic(True)
+        self.cut_overlays: list[dict[str, pg.GraphicsObject]] = []
         
         # Create central widget (empty, we use docks)
         central_widget = QWidget()
@@ -115,6 +114,8 @@ class ImgReaderApp(QMainWindow):
         except Exception:
             # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
             pass
+
+        self._initial_dock_state = self.saveState()
 
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
@@ -150,15 +151,6 @@ class ImgReaderApp(QMainWindow):
         view_menu.addAction(self.cut_profile_dock.toggleViewAction())
         view_menu.addAction(self.cuts_dock.toggleViewAction())
 
-        view_menu.addSeparator()
-        maximize_plot_action = QAction("Maximize Plot Area", self)
-        maximize_plot_action.triggered.connect(lambda: self._maximize_dock(self.plot_dock))
-        view_menu.addAction(maximize_plot_action)
-
-        maximize_cut_profile_action = QAction("Maximize Cut Profile", self)
-        maximize_cut_profile_action.triggered.connect(lambda: self._maximize_dock(self.cut_profile_dock))
-        view_menu.addAction(maximize_cut_profile_action)
-
         restore_layout_action = QAction("Restore Dock Layout", self)
         restore_layout_action.triggered.connect(self._restore_dock_layout)
         view_menu.addAction(restore_layout_action)
@@ -167,26 +159,13 @@ class ImgReaderApp(QMainWindow):
         toggle_fullscreen_action.triggered.connect(self._toggle_fullscreen)
         view_menu.addAction(toggle_fullscreen_action)
 
-    def _maximize_dock(self, dock: QDockWidget | None) -> None:
-        if dock is None:
-            return
-        if self._maximized_dock is dock:
-            self._restore_dock_layout()
-            return
-        self._saved_dock_state = self.saveState()
-        self._maximized_dock = dock
-        for child in self.findChildren(QDockWidget):
-            child.setVisible(child is dock)
-        dock.raise_()
-
     def _restore_dock_layout(self) -> None:
-        if self._saved_dock_state is not None:
-            self.restoreState(self._saved_dock_state)
-        else:
+        try:
+            self.restoreState(self._initial_dock_state)
+        except Exception:
+            # Fallback: ensure all docks are visible if state restoration fails
             for child in self.findChildren(QDockWidget):
                 child.show()
-        self._saved_dock_state = None
-        self._maximized_dock = None
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
@@ -579,8 +558,38 @@ class ImgReaderApp(QMainWindow):
     def _remove_preview_line(self) -> None:
         """Remove the temporary preview line, if any."""
         if self.preview_line is not None:
-            self.image_view.removeItem(self.preview_line)
+            self._remove_plot_item(self.preview_line)
             self.preview_line = None
+    
+    def _plot_view(self):
+        if not hasattr(self, 'image_view'):
+            raise RuntimeError("Image view has not been initialized")
+        return self.image_view.getView()
+    
+    def _add_plot_item(self, item: QGraphicsItem | pg.GraphicsObject | None) -> None:
+        if item is None or not hasattr(self, 'image_view'):
+            return
+        self._plot_view().addItem(item)
+    
+    def _remove_plot_item(self, item: QGraphicsItem | pg.GraphicsObject | None) -> None:
+        if item is None or not hasattr(self, 'image_view'):
+            return
+        self._plot_view().removeItem(item)
+
+    def _add_marker_graphic(self, marker: DraggableMarker) -> None:
+        if not hasattr(self, 'image_view'):
+            return
+        view = self.image_view.getView()
+        marker.set_view(view)
+        scene = view.scene()
+        if scene is not None:
+            scene.addItem(marker)
+
+    @staticmethod
+    def _remove_marker_graphic(marker: DraggableMarker) -> None:
+        scene = marker.scene()
+        if scene is not None:
+            scene.removeItem(marker)
 
     def _update_preview_line(self, mouse_point: QPointF | None) -> None:
         """Update or hide the preview line while placing the second marker."""
@@ -595,7 +604,7 @@ class ImgReaderApp(QMainWindow):
         if self.preview_line is None:
             pen = pg.mkPen(QColor(0, 210, 255), width=2, style=Qt.PenStyle.DotLine)
             self.preview_line = pg.PlotDataItem(pen=pen)
-            self.image_view.addItem(self.preview_line)
+            self._add_plot_item(self.preview_line)
 
         self.preview_line.setData([x1, x2], [y1, y2])
 
@@ -617,10 +626,9 @@ class ImgReaderApp(QMainWindow):
         """Create a draggable marker with styling for its role."""
         color = (90, 220, 130) if role == "start" else (230, 90, 150)
         marker = DraggableMarker(x, y, size=15, color=color)
-        marker.set_view(self.image_view.getView())
         marker.on_position_changed = self._on_marker_moved
         marker.role = role
-        self.image_view.addItem(marker)
+        self._add_marker_graphic(marker)
         self.cut_markers.append(marker)
         return marker
 
@@ -703,7 +711,7 @@ class ImgReaderApp(QMainWindow):
             pen=pen,
         )
         self.cut_line.setData([x1, x2], [y1, y2])
-        self.image_view.addItem(self.cut_line)
+        self._add_plot_item(self.cut_line)
         
         # Store current cut coordinates
         self.current_cut_coords = (x1, y1, x2, y2)
@@ -728,6 +736,7 @@ class ImgReaderApp(QMainWindow):
         self.active_cut_index = self.cuts_dock.cuts_list.count() - 1
 
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
+        self._rebuild_cut_overlays()
     
     def _compute_and_display_cut(self) -> None:
         """Compute the cut profile and update the display."""
@@ -761,7 +770,7 @@ class ImgReaderApp(QMainWindow):
         """Draw rectangles showing the integration boxes."""
         # Clear previous boxes
         for box in self.cut_boxes:
-            self.image_view.removeItem(box)
+            self._remove_plot_item(box)
         self.cut_boxes.clear()
         
         # Calculate line parameters
@@ -817,7 +826,7 @@ class ImgReaderApp(QMainWindow):
                 corners_x, corners_y,
                 pen=pg.mkPen('y', width=1, style=Qt.PenStyle.DotLine)
             )
-            self.image_view.addItem(box)
+            self._add_plot_item(box)
             self.cut_boxes.append(box)
     
     def _on_marker_moved(self, marker) -> None:
@@ -840,6 +849,7 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
         self._update_active_cut_data(x1, y1, x2, y2)
+        self._rebuild_cut_overlays()
 
     def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
         """Translate both markers when the cut line is dragged."""
@@ -890,19 +900,71 @@ class ImgReaderApp(QMainWindow):
         """Remove all cut markers and lines from the plot."""
         for marker in self.cut_markers:
             marker.cleanup()
-            self.image_view.removeItem(marker)
+            self._remove_marker_graphic(marker)
         self.cut_markers.clear()
         self._remove_preview_line()
         self._set_crosshair_visible(False)
         
         if self.cut_line is not None:
-            self.image_view.removeItem(self.cut_line)
+            self._remove_plot_item(self.cut_line)
             self.cut_line = None
         
         # Clear integration boxes
         for box in self.cut_boxes:
-            self.image_view.removeItem(box)
+            self._remove_plot_item(box)
         self.cut_boxes.clear()
+
+    def _clear_cut_overlays(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        for overlay in self.cut_overlays:
+            line = overlay.get("line")
+            label = overlay.get("label")
+            if line is not None:
+                self._remove_plot_item(line)
+            if label is not None:
+                self._remove_plot_item(label)
+        self.cut_overlays.clear()
+
+    def _rebuild_cut_overlays(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        self._clear_cut_overlays()
+        cut_count = self.cuts_dock.cuts_list.count()
+        for idx in range(cut_count):
+            item = self.cuts_dock.cuts_list.item(idx)
+            if item is None:
+                continue
+            cut_data = item.data(Qt.ItemDataRole.UserRole) or {}
+            x1 = cut_data.get('x1')
+            y1 = cut_data.get('y1')
+            x2 = cut_data.get('x2')
+            y2 = cut_data.get('y2')
+            if None in (x1, y1, x2, y2):
+                continue
+            assert x1 is not None and y1 is not None and x2 is not None and y2 is not None
+            x1f = float(x1)
+            y1f = float(y1)
+            x2f = float(x2)
+            y2f = float(y2)
+
+            is_active = idx == self.active_cut_index
+            color = QColor(255, 210, 90) if is_active else QColor(170, 170, 170)
+            pen = pg.mkPen(color, width=3 if is_active else 1.3)
+            line = pg.PlotDataItem([x1f, x2f], [y1f, y2f], pen=pen)
+            line.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            line.setZValue(0 if not is_active else 2)
+            self._add_plot_item(line)
+
+            label = pg.TextItem(text=str(idx + 1), color=color)
+            mid_x = (x1f + x2f) / 2.0
+            mid_y = (y1f + y2f) / 2.0
+            label.setPos(mid_x + 4, mid_y + 4)
+            label.setZValue(line.zValue() + 1)
+            label.setOpacity(0.95 if is_active else 0.6)
+            self._add_plot_item(label)
+
+            self.cut_overlays.append({'line': line, 'label': label})
 
     def _clear_active_cut_selection(self) -> None:
         """Clear the current cut selection and associated visuals."""
@@ -912,6 +974,7 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = None
         self.active_cut_index = -1
         self.cut_profile_dock.clear_plot()
+        self._rebuild_cut_overlays()
     
     def _on_delete_cut_clicked(self) -> None:
         """Handle deletion of the selected cut."""
@@ -930,6 +993,7 @@ class ImgReaderApp(QMainWindow):
         self.cut_profile_dock.update_cut_plot(np.array([]), np.array([]))
         
         self.status_label.setText("Cut deleted")
+        self._rebuild_cut_overlays()
     
     def _on_bin_size_changed(self, value: float) -> None:
         """Handle bin size change."""
@@ -969,11 +1033,12 @@ class ImgReaderApp(QMainWindow):
             pen=pen,
         )
         self.cut_line.setData([x1, x2], [y1, y2])
-        self.image_view.addItem(self.cut_line)
+        self._add_plot_item(self.cut_line)
         
         # Store coordinates and recompute
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
+        self._rebuild_cut_overlays()
     
     @staticmethod
     def _normalize_image(

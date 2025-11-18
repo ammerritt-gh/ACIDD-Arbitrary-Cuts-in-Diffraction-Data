@@ -31,6 +31,7 @@ class CutsDock(QDockWidget):
             parent: Parent widget (typically the main window)
         """
         super().__init__("Cuts", parent)
+        self.setObjectName("CutsDock")
         self._init_ui()
 
     def _init_ui(self):
