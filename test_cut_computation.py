@@ -29,7 +29,7 @@ def test_cut_computation():
     vm.image_size = (width, height)
     
     # Monkey-patch get_data to return our test data
-    original_get_data = vm.get_data
+
     vm.get_data = lambda: test_data
     
     # Test cut computation - horizontal cut through the bright spot
@@ -56,7 +56,21 @@ def test_cut_computation():
         
         # The cut should pass through the bright spot, so max intensity should be higher
         max_intensity = intensities.max()
-        baseline_intensity = test_data[0, 0] * bin_size * step_size
+        # Compute baseline intensity using the actual integration function over a uniform region
+        # We'll use a box at the left edge, away from the bright spot
+        baseline_center_x, baseline_center_y = 10.0, 10.0
+        # Use the same orientation as the cut (horizontal)
+        ux, uy = (x2 - x1), (y2 - y1)
+        norm = np.hypot(ux, uy)
+        ux, uy = ux / norm, uy / norm
+        # Perpendicular vector
+        px, py = -uy, ux
+        baseline_intensity = vm._integrate_box(
+            test_data, test_data.shape[1], test_data.shape[0],
+            baseline_center_x, baseline_center_y,
+            ux, uy, px, py,
+            bin_size, step_size
+        )
         print(f"  Baseline intensity (edge): ~{baseline_intensity:.2f}")
         print(f"  Max intensity (through bright spot): {max_intensity:.2f}")
         

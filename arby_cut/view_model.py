@@ -426,7 +426,11 @@ class ImgReaderViewModel:
 
         for x2, y2 in poly:
             intersects = ((y2 > ys) != (y1 > ys))
-            xinters = ((x1 - x2) * (ys - y2) / ((y1 - y2) + eps)) + x2
+            xinters = np.where(
+                np.abs(y1 - y2) < eps,
+                x2,
+                ((x1 - x2) * (ys - y2) / (y1 - y2)) + x2
+            )
             inside ^= intersects & (xs < xinters)
             x1, y1 = x2, y2
 
