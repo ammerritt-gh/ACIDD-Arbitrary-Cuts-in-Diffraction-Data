@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+from PySide6.QtWidgets import QDockWidget, QWidget, QVBoxLayout
+from PySide6.QtCore import Qt
+import pyqtgraph as pg
+
+
+class CutProfileDock(QDockWidget):
+    """Dock widget dedicated to displaying the integrated intensity profile."""
+
+    def __init__(self, parent=None):
+        super().__init__("Cut Profile", parent)
+        self.setAllowedAreas(
+            Qt.DockWidgetArea.BottomDockWidgetArea
+            | Qt.DockWidgetArea.TopDockWidgetArea
+        )
+        self.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
+        self.cut_plot.setLabel('left', 'Intensity')
+        self.cut_plot.setLabel('bottom', 'Bin Number')
+        self.cut_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.cut_plot.setMinimumHeight(200)
+        layout.addWidget(self.cut_plot)
+        self.setWidget(container)
+
+    def update_cut_plot(self, bin_numbers, intensities):
+        self.cut_plot.clear()
+        if (
+            bin_numbers is None
+            or intensities is None
+            or len(bin_numbers) == 0
+        ):
+            return
+        self.cut_plot.plot(bin_numbers, intensities, pen='r', symbol='o', symbolSize=5)
+
+    def clear_plot(self):
+        self.cut_plot.clear()

@@ -7,6 +7,7 @@ import os
 import sys
 import numpy as np
 import pyqtgraph as pg
+from typing import Any
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
@@ -24,6 +25,8 @@ from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
 from arby_cut.views.cuts_dock import CutsDock
 from arby_cut.views.draggable_marker import DraggableMarker
+from arby_cut.views.cut_profile_dock import CutProfileDock
+from arby_cut.views.draggable_cut_line import DraggableCutLine
 
 
 class ImgReaderApp(QMainWindow):
@@ -32,6 +35,22 @@ class ImgReaderApp(QMainWindow):
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
     INTENSITY_MAX_VALUE = 10.0
+
+    # UI elements populated by dock factory helpers
+    image_view: Any
+    plot_item: Any
+    image_item: Any
+    cursor_label: QLabel
+    zoom_label: QLabel
+    status_label: QLabel
+    details_text: QTextEdit
+    low_slider: QSlider
+    high_slider: QSlider
+    low_entry: QLineEdit
+    high_entry: QLineEdit
+    low_label: QLabel
+    high_label: QLabel
+    linear_radio: QRadioButton
 
     def __init__(self) -> None:
         super().__init__()
@@ -48,10 +67,16 @@ class ImgReaderApp(QMainWindow):
         # Cut state
         self.cut_mode_active = False
         self.cut_markers: list[DraggableMarker] = []  # List of active marker items
-        self.cut_line = None  # Line connecting the markers
+        self.cut_line: DraggableCutLine | None = None  # Line connecting the markers
         self.current_cut_coords = None  # (x1, y1, x2, y2) for the active cut
         self.cut_boxes = []  # Visual representation of integration boxes
         self.preview_line = None  # Temporary preview line while placing markers
+        self.active_cut_index = -1
+        self.fix_horizontal = False
+        self.fix_vertical = False
+        self._suppress_marker_callback = False
+        self._saved_dock_state = None
+        self._maximized_dock = None
         self._crosshair_box_item = None
         self._crosshair_h_line = None
         self._crosshair_v_line = None
@@ -68,20 +93,29 @@ class ImgReaderApp(QMainWindow):
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
         self.cuts_dock = CutsDock(self)
+        self.cut_profile_dock = CutProfileDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
 
-        # Prefer the plot dock to be the prominent central area: resize docks
+        # Prefer the plot dock to be the prominent central area: arrange docks
         try:
-            # Make file dock narrow, plot dock take most horizontal space
-            self.resizeDocks([self.file_dock, self.plot_dock], [220, max(400, self.width() - 220)], Qt.Horizontal)
-            # Make view controls shorter vertically compared with plot area
-            self.resizeDocks([self.plot_dock, self.view_controls_dock], [max(400, self.height() - 160), 160], Qt.Vertical)
+            self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
+            self.splitDockWidget(self.file_dock, self.plot_dock, Qt.Orientation.Horizontal)
+            self.splitDockWidget(self.plot_dock, self.cut_profile_dock, Qt.Orientation.Vertical)
+            self.resizeDocks(
+                [self.file_dock, self.plot_dock],
+                [260, max(500, self.width() - 260)],
+                Qt.Orientation.Horizontal,
+            )
+            self.resizeDocks(
+                [self.plot_dock, self.cut_profile_dock],
+                [max(500, self.height() - 240), 240],
+                Qt.Orientation.Vertical,
+            )
         except Exception:
             # Some platforms or Qt versions may not allow resizeDocks at this point; ignore failure
             pass
-        
-        # Add cuts dock to the right area
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
-        
+
         # Set initial dock layout
         self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
@@ -99,6 +133,8 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
         self.cuts_dock.cut_selected.connect(self._on_cut_selected)
+        self.cuts_dock.fix_horizontal_changed.connect(self._on_fix_horizontal_changed)
+        self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
     
     def _create_menu_bar(self) -> None:
         """Create menu bar with View menu for restoring docks."""
@@ -111,7 +147,84 @@ class ImgReaderApp(QMainWindow):
         view_menu.addAction(self.file_dock.toggleViewAction())
         view_menu.addAction(self.plot_dock.toggleViewAction())
         view_menu.addAction(self.view_controls_dock.toggleViewAction())
+        view_menu.addAction(self.cut_profile_dock.toggleViewAction())
         view_menu.addAction(self.cuts_dock.toggleViewAction())
+
+        view_menu.addSeparator()
+        maximize_plot_action = QAction("Maximize Plot Area", self)
+        maximize_plot_action.triggered.connect(lambda: self._maximize_dock(self.plot_dock))
+        view_menu.addAction(maximize_plot_action)
+
+        maximize_cut_profile_action = QAction("Maximize Cut Profile", self)
+        maximize_cut_profile_action.triggered.connect(lambda: self._maximize_dock(self.cut_profile_dock))
+        view_menu.addAction(maximize_cut_profile_action)
+
+        restore_layout_action = QAction("Restore Dock Layout", self)
+        restore_layout_action.triggered.connect(self._restore_dock_layout)
+        view_menu.addAction(restore_layout_action)
+
+        toggle_fullscreen_action = QAction("Toggle Fullscreen", self)
+        toggle_fullscreen_action.triggered.connect(self._toggle_fullscreen)
+        view_menu.addAction(toggle_fullscreen_action)
+
+    def _maximize_dock(self, dock: QDockWidget | None) -> None:
+        if dock is None:
+            return
+        if self._maximized_dock is dock:
+            self._restore_dock_layout()
+            return
+        self._saved_dock_state = self.saveState()
+        self._maximized_dock = dock
+        for child in self.findChildren(QDockWidget):
+            child.setVisible(child is dock)
+        dock.raise_()
+
+    def _restore_dock_layout(self) -> None:
+        if self._saved_dock_state is not None:
+            self.restoreState(self._saved_dock_state)
+        else:
+            for child in self.findChildren(QDockWidget):
+                child.show()
+        self._saved_dock_state = None
+        self._maximized_dock = None
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        key = event.key()
+        if key == Qt.Key.Key_Space:
+            self._clear_active_cut_selection()
+            event.accept()
+            return
+
+        if Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
+            index = key - Qt.Key.Key_1
+            if index < self.cuts_dock.cuts_list.count():
+                self.cuts_dock.cuts_list.setCurrentRow(index)
+                event.accept()
+                return
+
+        super().keyPressEvent(event)
+    
+    def _on_fix_horizontal_changed(self, checked: bool) -> None:
+        """Update horizontal constraint flag and reapply if needed."""
+        self.fix_horizontal = checked
+        if len(self.cut_markers) == 2:
+            if checked:
+                self._apply_axis_constraints()
+            self._on_marker_moved(None)
+    
+    def _on_fix_vertical_changed(self, checked: bool) -> None:
+        """Update vertical constraint flag and reapply if needed."""
+        self.fix_vertical = checked
+        if len(self.cut_markers) == 2:
+            if checked:
+                self._apply_axis_constraints()
+            self._on_marker_moved(None)
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
@@ -502,9 +615,8 @@ class ImgReaderApp(QMainWindow):
 
     def _create_marker(self, x: float, y: float, role: str) -> DraggableMarker:
         """Create a draggable marker with styling for its role."""
-        label = "Start" if role == "start" else "End"
         color = (90, 220, 130) if role == "start" else (230, 90, 150)
-        marker = DraggableMarker(x, y, size=15, color=color, label_text=label)
+        marker = DraggableMarker(x, y, size=15, color=color)
         marker.set_view(self.image_view.getView())
         marker.on_position_changed = self._on_marker_moved
         marker.role = role
@@ -584,10 +696,13 @@ class ImgReaderApp(QMainWindow):
         x2, y2 = self.cut_markers[1].get_data_pos()
         
         # Draw line between markers
-        self.cut_line = pg.PlotDataItem(
-            [x1, x2], [y1, y2],
-            pen=pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        pen = pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        self.cut_line = DraggableCutLine(
+            self.image_view.getView(),
+            on_dragged=self._on_cut_line_dragged,
+            pen=pen,
         )
+        self.cut_line.setData([x1, x2], [y1, y2])
         self.image_view.addItem(self.cut_line)
         
         # Store current cut coordinates
@@ -610,7 +725,8 @@ class ImgReaderApp(QMainWindow):
             'step_size': self.cuts_dock.get_step_size()
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
-        
+        self.active_cut_index = self.cuts_dock.cuts_list.count() - 1
+
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
     
     def _compute_and_display_cut(self) -> None:
@@ -628,7 +744,7 @@ class ImgReaderApp(QMainWindow):
         )
         
         # Update the cut plot
-        self.cuts_dock.update_cut_plot(bin_numbers, intensities)
+        self.cut_profile_dock.update_cut_plot(bin_numbers, intensities)
         
         # Update visual representation of integration boxes
         self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
@@ -706,8 +822,14 @@ class ImgReaderApp(QMainWindow):
     
     def _on_marker_moved(self, marker) -> None:
         """Handle marker position changes (dragging)."""
+        if self._suppress_marker_callback:
+            return
+
         if len(self.cut_markers) != 2:
             return
+
+        if self.fix_horizontal or self.fix_vertical:
+            self._apply_axis_constraints(marker)
 
         x1, y1 = self.cut_markers[0].get_data_pos()
         x2, y2 = self.cut_markers[1].get_data_pos()
@@ -718,6 +840,51 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
         self._update_active_cut_data(x1, y1, x2, y2)
+
+    def _on_cut_line_dragged(self, dx: float, dy: float) -> None:
+        """Translate both markers when the cut line is dragged."""
+        if len(self.cut_markers) != 2 or (dx == 0 and dy == 0):
+            return
+
+        # Temporarily stop recursive marker updates
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            for marker in self.cut_markers:
+                x, y = marker.get_data_pos()
+                marker.set_data_pos(x + dx, y + dy)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+
+        # Recompute after moving the markers
+        self._on_marker_moved(None)
+
+    def _apply_axis_constraints(self, active_marker: DraggableMarker | None = None) -> None:
+        """Force the cut markers to obey current horizontal/vertical locks."""
+        if len(self.cut_markers) != 2:
+            return
+
+        if not (self.fix_horizontal or self.fix_vertical):
+            return
+
+        if active_marker is None:
+            ref_marker = self.cut_markers[0]
+        else:
+            ref_marker = active_marker
+
+        ref_x, ref_y = ref_marker.get_data_pos()
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            for marker in self.cut_markers:
+                x, y = marker.get_data_pos()
+                if self.fix_vertical:
+                    x = ref_x
+                if self.fix_horizontal:
+                    y = ref_y
+                marker.set_data_pos(x, y)
+        finally:
+            self._suppress_marker_callback = prev_suppress
     
     def _clear_cut_markers(self) -> None:
         """Remove all cut markers and lines from the plot."""
@@ -736,6 +903,15 @@ class ImgReaderApp(QMainWindow):
         for box in self.cut_boxes:
             self.image_view.removeItem(box)
         self.cut_boxes.clear()
+
+    def _clear_active_cut_selection(self) -> None:
+        """Clear the current cut selection and associated visuals."""
+        self.cuts_dock.cuts_list.clearSelection()
+        self.cuts_dock.cuts_list.setCurrentRow(-1)
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.active_cut_index = -1
+        self.cut_profile_dock.clear_plot()
     
     def _on_delete_cut_clicked(self) -> None:
         """Handle deletion of the selected cut."""
@@ -745,11 +921,13 @@ class ImgReaderApp(QMainWindow):
         
         # Remove from list
         self.cuts_dock.remove_current_cut()
+        if self.cuts_dock.cuts_list.count() == 0:
+            self.active_cut_index = -1
         
         # Clear markers and plot if this was the active cut
         self._clear_cut_markers()
         self.current_cut_coords = None
-        self.cuts_dock.update_cut_plot(np.array([]), np.array([]))
+        self.cut_profile_dock.update_cut_plot(np.array([]), np.array([]))
         
         self.status_label.setText("Cut deleted")
     
@@ -768,6 +946,7 @@ class ImgReaderApp(QMainWindow):
         cut_data = self.cuts_dock.get_current_cut_data()
         if cut_data is None:
             return
+        self.active_cut_index = index
         
         # Clear existing markers
         self._clear_cut_markers()
@@ -783,10 +962,13 @@ class ImgReaderApp(QMainWindow):
         self._create_marker(x2, y2, "end")
         
         # Recreate line
-        self.cut_line = pg.PlotDataItem(
-            [x1, x2], [y1, y2],
-            pen=pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        pen = pg.mkPen('r', width=2, style=Qt.PenStyle.DashLine)
+        self.cut_line = DraggableCutLine(
+            self.image_view.getView(),
+            on_dragged=self._on_cut_line_dragged,
+            pen=pen,
         )
+        self.cut_line.setData([x1, x2], [y1, y2])
         self.image_view.addItem(self.cut_line)
         
         # Store coordinates and recompute
