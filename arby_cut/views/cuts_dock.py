@@ -6,10 +6,9 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QSpinBox, QDoubleSpinBox, QListWidget, QListWidgetItem
+    QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem
 )
 from PySide6.QtCore import Qt, Signal
-import pyqtgraph as pg
 
 
 class CutsDock(QDockWidget):
@@ -21,6 +20,8 @@ class CutsDock(QDockWidget):
     cut_selected = Signal(int)  # index of selected cut
     bin_size_changed = Signal(float)
     step_size_changed = Signal(float)
+    fix_horizontal_changed = Signal(bool)
+    fix_vertical_changed = Signal(bool)
 
     def __init__(self, parent=None):
         """
@@ -76,21 +77,6 @@ class CutsDock(QDockWidget):
         controls_group.setLayout(controls_layout)
         layout.addWidget(controls_group)
 
-        # Cut results plot
-        results_group = QGroupBox("Cut Profile")
-        results_layout = QVBoxLayout()
-        
-        # Create a plot widget for the cut profile
-        self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
-        self.cut_plot.setLabel('left', 'Intensity')
-        self.cut_plot.setLabel('bottom', 'Bin Number')
-        self.cut_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.cut_plot.setMinimumHeight(200)
-        results_layout.addWidget(self.cut_plot)
-
-        results_group.setLayout(results_layout)
-        layout.addWidget(results_group)
-
         # Cut list (for managing multiple cuts)
         list_group = QGroupBox("Active Cuts")
         list_layout = QVBoxLayout()
@@ -108,6 +94,7 @@ class CutsDock(QDockWidget):
         list_group.setLayout(list_layout)
         layout.addWidget(list_group)
 
+        layout.addLayout(self._create_constraint_controls())
         layout.addStretch()
         self.setWidget(container)
 
@@ -117,6 +104,8 @@ class CutsDock(QDockWidget):
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)
         self.step_size_spin.valueChanged.connect(self._on_step_size_changed)
+        self.fix_horizontal_btn.toggled.connect(self._on_fix_horizontal_toggled)
+        self.fix_vertical_btn.toggled.connect(self._on_fix_vertical_toggled)
 
     def _on_make_cut_clicked(self):
         """Handle make cut button click."""
@@ -170,18 +159,6 @@ class CutsDock(QDockWidget):
             return item.data(Qt.ItemDataRole.UserRole)
         return None
 
-    def update_cut_plot(self, bin_numbers, intensities):
-        """
-        Update the cut profile plot with new data.
-
-        Args:
-            bin_numbers: Array of bin numbers (x-axis)
-            intensities: Array of integrated intensities (y-axis)
-        """
-        self.cut_plot.clear()
-        if bin_numbers is not None and intensities is not None and len(bin_numbers) > 0:
-            self.cut_plot.plot(bin_numbers, intensities, pen='r', symbol='o', symbolSize=5)
-
     def get_bin_size(self) -> float:
         """Get the current bin size value."""
         return self.bin_size_spin.value()
@@ -193,3 +170,24 @@ class CutsDock(QDockWidget):
     def set_cut_active(self, active: bool):
         """Enable or disable cut creation mode."""
         self.make_cut_btn.setChecked(active) if hasattr(self.make_cut_btn, 'setChecked') else None
+
+    def _create_constraint_controls(self):
+        layout = QHBoxLayout()
+        self.fix_horizontal_btn = QPushButton("Fix Horizontal")
+        self.fix_horizontal_btn.setCheckable(True)
+        layout.addWidget(self.fix_horizontal_btn)
+
+        self.fix_vertical_btn = QPushButton("Fix Vertical")
+        self.fix_vertical_btn.setCheckable(True)
+        layout.addWidget(self.fix_vertical_btn)
+        layout.addStretch()
+        return layout
+
+    def _on_fix_horizontal_toggled(self, checked: bool):
+        if checked and self.fix_vertical_btn.isChecked():
+            # allow both? keep as-is; nothing extra
+            pass
+        self.fix_horizontal_changed.emit(checked)
+
+    def _on_fix_vertical_toggled(self, checked: bool):
+        self.fix_vertical_changed.emit(checked)

@@ -4,6 +4,8 @@ Draggable marker for use with pyqtgraph plots.
 
 from __future__ import annotations
 
+from typing import Callable
+
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QPointF
 from PySide6.QtWidgets import QGraphicsEllipseItem
@@ -20,7 +22,6 @@ class DraggableMarker(QGraphicsEllipseItem):
         size: float = 10,
         parent=None,
         color: QColor | tuple[int, int, int] | None = None,
-        label_text: str | None = None,
     ):
         """
         Initialize a draggable marker.
@@ -36,8 +37,7 @@ class DraggableMarker(QGraphicsEllipseItem):
         self.data_pos = QPointF(x, y)
         self.size = size
         self.dragging = False
-        self.label_text = label_text
-        self.label_item = None
+        self.role: str | None = None
 
         if isinstance(color, QColor):
             marker_color = QColor(color)
@@ -59,38 +59,22 @@ class DraggableMarker(QGraphicsEllipseItem):
         
         # Store the view for coordinate transformations
         self.view = None
-        self.on_position_changed = None  # Callback for position changes
+        self.on_position_changed: Callable[[DraggableMarker], None] | None = None
     
     def set_view(self, view):
         """Set the view for coordinate transformations."""
         self.view = view
         self._update_scene_position()
-        if self.label_text and self.label_item is None and self.view is not None:
-            self._create_label()
     
     def _update_scene_position(self):
         """Update the scene position based on data coordinates."""
         if self.view is not None:
             scene_pos = self.view.mapViewToScene(self.data_pos)
             self.setPos(scene_pos)
-        if self.label_item is not None:
-            self.label_item.setPos(self.data_pos)
-    
-    def _create_label(self):
-        """Create a text label anchored to this marker."""
-        if self.view is None or not self.label_text:
-            return
-        self.label_item = pg.TextItem(self.label_text, color=self.pen().color())
-        self.label_item.setAnchor((0.5, 1.8))
-        self.label_item.setZValue(100)
-        self.view.addItem(self.label_item)
-        self.label_item.setPos(self.data_pos)
     
     def cleanup(self):
-        """Remove any auxiliary graphics created by the marker."""
-        if self.label_item is not None and self.view is not None:
-            self.view.removeItem(self.label_item)
-        self.label_item = None
+        """Placeholder for API compatibility."""
+        return
     
     def get_data_pos(self) -> tuple[float, float]:
         """Get the marker position in data coordinates."""
@@ -108,8 +92,6 @@ class DraggableMarker(QGraphicsEllipseItem):
             new_scene_pos = value
             new_data_pos = self.view.mapSceneToView(new_scene_pos)
             self.data_pos = new_data_pos
-            if self.label_item is not None:
-                self.label_item.setPos(self.data_pos)
             
             # Notify callback if set
             if self.on_position_changed is not None:
