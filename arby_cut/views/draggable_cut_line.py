@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QCursor
 
 
 class DraggableCutLine(pg.PlotCurveItem):
@@ -13,6 +14,9 @@ class DraggableCutLine(pg.PlotCurveItem):
         self.on_dragged = on_dragged
         self._drag_active = False
         self._enabled = True
+        self.setZValue(90)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
 
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = enabled
@@ -22,11 +26,13 @@ class DraggableCutLine(pg.PlotCurveItem):
             event.ignore()
             return
         self._drag_active = True
+        self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
         event.accept()
 
     def mouseReleaseEvent(self, event):
         if self._drag_active and event.button() == Qt.MouseButton.LeftButton:
             self._drag_active = False
+            self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
             event.accept()
             return
         event.ignore()
