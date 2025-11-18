@@ -68,7 +68,8 @@ class ImgReaderApp(QMainWindow):
         self.cut_mode_active = False
         self.cut_markers: list[DraggableMarker] = []  # List of active marker items
         self.cut_line: DraggableCutLine | None = None  # Line connecting the markers
-        self.current_cut_coords = None  # (x1, y1, x2, y2) for the active cut
+        self.current_cut_coords = None  # (x1, y1, x2, y2) in view coordinates
+        self.current_cut_image_coords = None  # (x1, y1, x2, y2) in image pixel space
         self.cut_boxes = []  # Visual representation of integration boxes
         self.preview_line = None  # Temporary preview line while placing markers
         self.active_cut_index = -1
