@@ -8,6 +8,7 @@ Arby-Cut provides tools for working with .img files using the fabio library. It 
 - View external (H, K, L) coordinates for each pixel
 - View internal (x, y) coordinates for each pixel
 - Read pixel values at specific coordinates
+- **Create arbitrary line cuts with precise integration and binning** ✨ NEW!
 
 ## Installation
 
@@ -98,8 +99,21 @@ window will display:
 - Live coordinate readouts as you move the mouse (x/y, H/K/L, and pixel value)
 - Image dimensions, pixel statistics (min/max/mean/center), and a header preview in a dockable file information panel
 - Min/Max intensity sliders (actual pixel values) plus a linear/log display toggle in a dockable view controls panel
+- **Cuts dock** for creating arbitrary line cuts with adjustable binning parameters
 
 The interface uses QDockWidget, allowing you to rearrange, float, and resize panels as needed.
+
+### Cut Feature
+
+Create arbitrary line cuts through your image data with precise integration:
+
+1. Click **Make Cut** in the Cuts dock (a teal crosshair follows your cursor while cut mode is active)
+2. Click to place the green **Start** marker, move the mouse to preview the cyan guide line, then click to place the magenta **End** marker
+3. Drag either marker at any time to refine the cut—saved cuts update automatically
+4. Adjust bin size (width) and step size (spacing) with the spinboxes
+5. View the integrated intensity profile in real-time
+
+See [CUT_FEATURE_GUIDE.md](CUT_FEATURE_GUIDE.md) for detailed usage instructions.
 
 ## Troubleshooting
 
