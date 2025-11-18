@@ -21,14 +21,14 @@ The Cuts dock should be visible on the right side of the window. If not, go to *
 
 ### 3. Create a Cut
 
-1. Click the **"Make Cut"** button in the Cuts dock
-2. Click once on the image to place the first marker
-3. Click again to place the second marker
+1. Click the **"Make Cut"** button in the Cuts dock. A teal crosshair will follow your mouse to preview exactly where the next click will land.
+2. Click once on the image to place the **Start** marker (green with a label)
+3. Move the mouse to preview the cut direction (a cyan dashed guide line connects the Start marker to your cursor) and click again to place the **End** marker (magenta with a label)
 4. A red dashed line will appear connecting the markers, and the cut profile will be computed automatically
 
 ### 4. Adjust the Cut
 
-- **Drag the markers**: After creating a cut, you can click and drag the red circular markers to reposition them. The cut profile updates in real-time.
+- **Drag the markers**: After creating a cut—or when recalling one from the list—you can drag either the Start or End marker to reposition it. The cut profile and saved coordinates update instantly.
 - **Adjust bin size**: Use the "Bin size" spinbox to control the width of integration boxes perpendicular to the cut line
 - **Adjust step size**: Use the "Step size" spinbox to control the length of integration boxes parallel to the cut line (distance between consecutive boxes)
 
@@ -40,8 +40,11 @@ The cut profile is displayed in the "Cut Profile" plot showing:
 
 ### 6. Visual Feedback
 
-- **Red markers**: Endpoints of the cut line (draggable)
-- **Red dashed line**: The cut line connecting the markers
+- **Green "Start" marker**: Indicates the first endpoint (draggable)
+- **Magenta "End" marker**: Indicates the second endpoint (draggable)
+- **Cyan dashed preview line**: Shows the prospective cut direction between the Start marker and your cursor while placing the End marker
+- **Teal crosshair box**: Follows the cursor during cut placement to show exactly where the next click will land
+- **Red dashed line**: The final cut line connecting the markers
 - **Yellow dotted boxes**: Visual representation of the integration boxes (limited to 50 for performance)
 
 ### 7. Manage Multiple Cuts
@@ -116,7 +119,7 @@ Each point on the cut profile represents the integrated intensity over a rectang
 - For very long cuts, consider increasing step size
 
 **Markers not visible**:
-- Markers are red circles - they may be small if zoomed out
+- Markers are labeled circles (green for Start, magenta for End) and may be small if you're zoomed out
 - Try zooming in on your cut region
 - Check that the Cuts dock is visible (View → Cuts)
 
