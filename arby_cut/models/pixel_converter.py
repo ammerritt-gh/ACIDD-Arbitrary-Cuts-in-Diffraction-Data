@@ -121,25 +121,8 @@ class PixelConverter:
 
     def set_omega(self, omega_deg: float) -> None:
         """Update the omega angle and recompute rotation matrices."""
-        self.geometry = DetectorGeometry(
-            pixel_size_mm=self.geometry.pixel_size_mm,
-            x_beam_pixels=self.geometry.x_beam_pixels,
-            y_beam_pixels=self.geometry.y_beam_pixels,
-            detector_distance_mm=self.geometry.detector_distance_mm,
-            wavelength_angstrom=self.geometry.wavelength_angstrom,
-            UB_matrix=self.geometry.UB_matrix,
-            omega_deg=omega_deg,
-            alpha_deg=self.geometry.alpha_deg,
-            detector_rot_x1=self.geometry.detector_rot_x1,
-            detector_rot_x2=self.geometry.detector_rot_x2,
-            detector_rot_x3=self.geometry.detector_rot_x3,
-            beam_rot_x2=self.geometry.beam_rot_x2,
-            beam_rot_x3=self.geometry.beam_rot_x3,
-            omega_zero=self.geometry.omega_zero,
-            theta_zero=self.geometry.theta_zero,
-            kappa_zero=self.geometry.kappa_zero,
-            phi_zero=self.geometry.phi_zero,
-        )
+        # Update the omega angle directly (dataclass is mutable)
+        self.geometry.omega_deg = omega_deg
         self._compute_rotation_matrices()
 
     def _pixel_to_lab_direction(self, i: float, j: float) -> np.ndarray:

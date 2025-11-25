@@ -82,6 +82,10 @@ class CrackerData:
         return rx3 @ rx2 @ rx1
 
 
+# Reusable pattern for parsing floating point numbers in scientific notation
+_FLOAT_PATTERN = r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)'
+
+
 def parse_cracker_file(filepath: str | Path) -> CrackerData:
     """Parse a CrysAlis cracker parameter file.
 
@@ -109,19 +113,14 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
 
     data = CrackerData()
 
+    # Helper to build multi-float patterns
+    def float_groups(count: int) -> str:
+        return r'\s+'.join([_FLOAT_PATTERN] * count)
+
     # Parse CRYSTALLOGRAPHY UB matrix
     # Format: CRYSTALLOGRAPHY UB ub11 ub12 ub13 ub21 ub22 ub23 ub31 ub32 ub33
     ub_match = re.search(
-        r'CRYSTALLOGRAPHY\s+UB\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)\s+'
-        r'([+-]?\d+\.?\d*[Ee]?[+-]?\d*)',
+        r'CRYSTALLOGRAPHY\s+UB\s+' + float_groups(9),
         content
     )
     if ub_match:
@@ -131,7 +130,7 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
     # Parse CRYSTALLOGRAPHY WAVELENGTH
     # Format: CRYSTALLOGRAPHY WAVELENGTH al1 al2 be
     wavelength_match = re.search(
-        r'CRYSTALLOGRAPHY\s+WAVELENGTH\s+([+-]?\d+\.?\d*)',
+        r'CRYSTALLOGRAPHY\s+WAVELENGTH\s+' + _FLOAT_PATTERN,
         content
     )
     if wavelength_match:
@@ -139,20 +138,14 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
 
     # Parse pixel size from the detector section
     # Format: PIXELSIZE IN 1X1 BINNING (MM)  0.07500
-    pixel_match = re.search(r'PIXELSIZE\s+IN\s+\S+\s+BINNING\s+\(MM\)\s+([+-]?\d+\.?\d*)', content)
+    pixel_match = re.search(r'PIXELSIZE\s+IN\s+\S+\s+BINNING\s+\(MM\)\s+' + _FLOAT_PATTERN, content)
     if pixel_match:
         data.pixel_size_mm = float(pixel_match.group(1))
 
     # Parse ROTATION DETECTORORIENTATION
     # Format: ROTATION DETECTORORIENTATION d1 d2 d3 distanceinmm xorigininpix yorigininpix ...
     detector_match = re.search(
-        r'ROTATION\s+DETECTORORIENTATION\s+'
-        r'([+-]?\d+\.?\d*)\s+'  # d1
-        r'([+-]?\d+\.?\d*)\s+'  # d2
-        r'([+-]?\d+\.?\d*)\s+'  # d3
-        r'([+-]?\d+\.?\d*)\s+'  # distance in mm
-        r'([+-]?\d+\.?\d*)\s+'  # x origin in pix
-        r'([+-]?\d+\.?\d*)',    # y origin in pix
+        r'ROTATION\s+DETECTORORIENTATION\s+' + float_groups(6),
         content
     )
     if detector_match:
@@ -166,9 +159,7 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
     # Parse ROTATION BEAM
     # Format: ROTATION BEAM b2 b3 ...
     beam_match = re.search(
-        r'ROTATION\s+BEAM\s+'
-        r'([+-]?\d+\.?\d*)\s+'  # b2
-        r'([+-]?\d+\.?\d*)',    # b3
+        r'ROTATION\s+BEAM\s+' + float_groups(2),
         content
     )
     if beam_match:
@@ -178,7 +169,7 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
     # Parse CRYSTALLOGRAPHY ALPHAANGLEINDEG
     # Format: CRYSTALLOGRAPHY ALPHAANGLEINDEG alpha alphapd delta deltapd
     alpha_match = re.search(
-        r'CRYSTALLOGRAPHY\s+ALPHAANGLEINDEG\s+([+-]?\d+\.?\d*)',
+        r'CRYSTALLOGRAPHY\s+ALPHAANGLEINDEG\s+' + _FLOAT_PATTERN,
         content
     )
     if alpha_match:
@@ -187,7 +178,7 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
     # Parse CRYSTALLOGRAPHY BETAANGLEINDEG
     # Format: CRYSTALLOGRAPHY BETAANGLEINDEG beta ...
     beta_match = re.search(
-        r'CRYSTALLOGRAPHY\s+BETAANGLEINDEG\s+([+-]?\d+\.?\d*)',
+        r'CRYSTALLOGRAPHY\s+BETAANGLEINDEG\s+' + _FLOAT_PATTERN,
         content
     )
     if beta_match:
@@ -196,11 +187,7 @@ def parse_cracker_file(filepath: str | Path) -> CrackerData:
     # Parse ROTATION ZEROCORRECTION
     # Format: ROTATION ZEROCORRECTION omdeg thdeg kadeg phdeg ...
     zero_match = re.search(
-        r'ROTATION\s+ZEROCORRECTION\s+'
-        r'([+-]?\d+\.?\d*)\s+'  # omega
-        r'([+-]?\d+\.?\d*)\s+'  # theta
-        r'([+-]?\d+\.?\d*)\s+'  # kappa
-        r'([+-]?\d+\.?\d*)',    # phi
+        r'ROTATION\s+ZEROCORRECTION\s+' + float_groups(4),
         content
     )
     if zero_match:
