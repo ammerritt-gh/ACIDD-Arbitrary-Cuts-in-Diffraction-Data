@@ -28,6 +28,11 @@ def create_file_dock(parent) -> QDockWidget:
     load_btn.clicked.connect(parent.load_file)
     layout.addWidget(load_btn)
 
+    # Add cracker file button
+    load_cracker_btn = QPushButton("Load Cracker File")
+    load_cracker_btn.clicked.connect(parent.load_cracker_file)
+    layout.addWidget(load_cracker_btn)
+
     parent.status_label = QLabel("No file loaded. Click the button to select an .img file.")
     parent.status_label.setWordWrap(True)
     layout.addWidget(parent.status_label)

@@ -7,7 +7,7 @@ import os
 import sys
 import numpy as np
 import pyqtgraph as pg
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
@@ -27,6 +27,11 @@ from arby_cut.views.cuts_dock import CutsDock
 from arby_cut.views.draggable_marker import DraggableMarker
 from arby_cut.views.cut_profile_dock import CutProfileDock
 from arby_cut.views.draggable_cut_line import DraggableCutLine
+from arby_cut.cracker_parser import CrackerData, parse_cracker_file, parse_img_header_angles
+from arby_cut.pixel_converter import (
+    PixelConverter, set_default_converter, reset_default_converter,
+    create_converter_from_cracker
+)
 
 
 class SelectableCutOverlayLine(pg.PlotCurveItem):
@@ -81,6 +86,10 @@ class ImgReaderApp(QMainWindow):
         self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
         self._slider_update_in_progress = False
+
+        # Cracker file state
+        self.cracker_data: Optional[CrackerData] = None
+        self.cracker_filepath: str | None = None
 
         # Cut state
         self.cut_mode_active = False
@@ -389,13 +398,87 @@ class ImgReaderApp(QMainWindow):
             self.high_slider.setEnabled(True)
             self._update_canvas(data)
             self.show_file_summary()
+
+            # If cracker data is loaded, update the converter with the omega from this image
+            self._update_converter_from_header()
         except Exception as exc:
             QMessageBox.critical(self, "Failed to load image", str(exc))
-            if self.reader:
-                self.reader.close()
-                self.reader = None
+            self.vm.close()
             self.current_filepath = None
             self.details_text.setPlainText("Unable to load file. Please select another .img file.")
+
+    def load_cracker_file(self) -> None:
+        """Open a file dialog and load a CrysAlis cracker parameter file."""
+        filepath, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Cracker File",
+            "",
+            "Parameter files (*.par *.txt);;All files (*)"
+        )
+        if not filepath:
+            return
+
+        try:
+            self.cracker_data = parse_cracker_file(filepath)
+            self.cracker_filepath = filepath
+            self.status_label.setText(
+                f"Cracker file loaded: {os.path.basename(filepath)} | "
+                f"Wavelength: {self.cracker_data.wavelength:.4f} Å"
+            )
+
+            # If an image is already loaded, update the converter
+            self._update_converter_from_header()
+
+            # Show cracker file info
+            self._show_cracker_info()
+        except Exception as exc:
+            QMessageBox.critical(self, "Failed to load cracker file", str(exc))
+            self.cracker_data = None
+            self.cracker_filepath = None
+
+    def _update_converter_from_header(self) -> None:
+        """Update the pixel converter using cracker data and image header omega."""
+        if self.cracker_data is None:
+            return
+
+        # Get omega from the image header if available
+        omega_deg = 0.0
+        if self.vm.model.is_open():
+            header = self.vm.get_header()
+            angles = parse_img_header_angles(header)
+            # Use the midpoint of omega range for the image
+            omega_start = angles.get('omega_start', 0.0)
+            omega_end = angles.get('omega_end', omega_start)
+            omega_deg = (omega_start + omega_end) / 2.0
+
+        # Create the converter with the cracker data and omega angle
+        converter = create_converter_from_cracker(self.cracker_data, omega_deg)
+        set_default_converter(converter)
+
+        # Update the ImgReader to use this converter
+        if self.vm.model.reader is not None:
+            self.vm.model.reader.pixel_converter = converter
+
+    def _show_cracker_info(self) -> None:
+        """Display information from the loaded cracker file."""
+        if self.cracker_data is None:
+            return
+
+        info = (
+            f"Cracker File: {self.cracker_filepath}\n\n"
+            f"UB Matrix:\n{self.cracker_data.ub_matrix}\n\n"
+            f"Wavelength: {self.cracker_data.wavelength:.5f} Å\n"
+            f"Pixel Size: {self.cracker_data.pixel_size_mm:.4f} mm\n"
+            f"Detector Distance: {self.cracker_data.detector_distance_mm:.3f} mm\n"
+            f"Beam Center: ({self.cracker_data.beam_center_x:.2f}, {self.cracker_data.beam_center_y:.2f}) px\n"
+            f"Alpha Angle: {self.cracker_data.alpha_angle:.2f}°\n"
+            f"Detector Rotations: d1={self.cracker_data.detector_rot_x1:.4f}°, "
+            f"d2={self.cracker_data.detector_rot_x2:.4f}°, d3={self.cracker_data.detector_rot_x3:.4f}°\n"
+            f"Zero Corrections: ω={self.cracker_data.omega_zero:.5f}°, θ={self.cracker_data.theta_zero:.5f}°"
+        )
+
+        current_text = self.details_text.toPlainText()
+        self.details_text.setPlainText(f"{info}\n\n{'=' * 40}\n\n{current_text}")
     
     def closeEvent(self, event) -> None:
         """Cleanup and close the application."""

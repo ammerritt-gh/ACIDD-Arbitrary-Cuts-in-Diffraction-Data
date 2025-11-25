@@ -12,4 +12,7 @@ __all__ = [
     "PixelConverter",
     "PixelConverterError",
     "get_default_converter",
+    "set_default_converter",
+    "reset_default_converter",
+    "create_converter_from_cracker",
 ]
