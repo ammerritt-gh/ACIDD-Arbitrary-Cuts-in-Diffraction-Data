@@ -416,7 +416,7 @@ class ImgReaderApp(QMainWindow):
         
         header_lines = []
         if header:
-            for key in list(header.keys())[:8]:
+            for key in list(header.keys())[:]:
                 value = header[key]
                 header_lines.append(f"  {key}: {value}")
         else:
