@@ -8,8 +8,12 @@ imports continue to work while the real implementation lives under
 from .models.pixel_converter import *  # noqa: F401,F403
 
 __all__ = [
+    "AffinePlaneConverter",
     "DetectorGeometry",
+    "GoniometerConverter",
     "PixelConverter",
     "PixelConverterError",
+    "build_converter_for_img",
+    "detect_peaks",
     "get_default_converter",
 ]

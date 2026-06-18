@@ -10,7 +10,12 @@ from typing import Optional, Tuple, Dict, Any, cast
 
 import numpy as np
 
-from .pixel_converter import PixelConverter, PixelConverterError, get_default_converter
+from .pixel_converter import (
+    PixelConverter,
+    PixelConverterError,
+    build_converter_for_img,
+    get_default_converter,
+)
 
 try:
     import fabio
@@ -55,12 +60,15 @@ class ImgReader:
         self.image = None
         self.data = None
         self.header = None
-        if pixel_converter is _USE_DEFAULT_CONVERTER:
-            resolved_converter: Optional[PixelConverter] = get_default_converter()
+        # When the default sentinel is used, the converter is built from the opened
+        # file's sibling geometry (.dcunwarp + .par) in open().  An explicit converter
+        # (or None to disable) is respected as-is.
+        self._auto_converter = pixel_converter is _USE_DEFAULT_CONVERTER
+        if self._auto_converter:
+            self.pixel_converter: Optional[PixelConverter] = None
         else:
-            resolved_converter = cast(Optional[PixelConverter], pixel_converter)
-        self.pixel_converter: Optional[PixelConverter] = resolved_converter
-        
+            self.pixel_converter = cast(Optional[PixelConverter], pixel_converter)
+
         if filepath:
             self.open(filepath)
     
@@ -82,6 +90,22 @@ class ImgReader:
             self.filepath = filepath
         except Exception as e:
             raise IOError(f"Failed to open file {filepath}: {str(e)}")
+
+        if self._auto_converter:
+            self.pixel_converter = self._auto_build_converter()
+
+    def _auto_build_converter(self) -> Optional[PixelConverter]:
+        """Build a converter from the opened file's sibling geometry.
+
+        Returns ``None`` (falling back to the header-based mapping) when the geometry
+        files cannot be located or a converter cannot be built.
+        """
+        if self.data is None or not self.filepath:
+            return None
+        try:
+            return build_converter_for_img(self.filepath, self.data.shape, data=self.data)
+        except Exception:
+            return None
     
     def get_data(self) -> np.ndarray:
         """
