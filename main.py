@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import csv
 import numpy as np
 import pyqtgraph as pg
 from typing import Any, Callable
@@ -34,6 +35,7 @@ from arby_cut.views.view_controls_dock import create_view_controls_dock
 from arby_cut.views.cuts_dock import CutsDock
 from arby_cut.views.draggable_marker import DraggableMarker
 from arby_cut.views.cut_profile_dock import CutProfileDock
+from arby_cut.views.peak_report_dock import PeakReportDock
 from arby_cut.views.draggable_cut_line import DraggableCutLine
 
 
@@ -146,8 +148,11 @@ class ImgReaderApp(QMainWindow):
         self.view_controls_dock = create_view_controls_dock(self)
         self.cuts_dock = CutsDock(self)
         self.cut_profile_dock = CutProfileDock(self)
+        self.peak_report_dock = PeakReportDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.peak_report_dock)
+        self.peak_report_dock.export_csv_clicked.connect(self._on_export_report_csv)
         self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
         self._dock_widgets = [
             self.file_dock,
@@ -155,6 +160,7 @@ class ImgReaderApp(QMainWindow):
             self.view_controls_dock,
             self.cuts_dock,
             self.cut_profile_dock,
+            self.peak_report_dock,
         ]
         self._install_dock_window_hooks()
 
@@ -163,6 +169,8 @@ class ImgReaderApp(QMainWindow):
             self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
             self.splitDockWidget(self.file_dock, self.plot_dock, Qt.Orientation.Horizontal)
             self.splitDockWidget(self.plot_dock, self.cut_profile_dock, Qt.Orientation.Vertical)
+            self.tabifyDockWidget(self.cuts_dock, self.peak_report_dock)
+            self.cuts_dock.raise_()
             self.resizeDocks(
                 [self.file_dock, self.plot_dock],
                 [260, max(500, self.width() - 260)],
@@ -301,6 +309,7 @@ class ImgReaderApp(QMainWindow):
         view_menu.addAction(self.view_controls_dock.toggleViewAction())
         view_menu.addAction(self.cut_profile_dock.toggleViewAction())
         view_menu.addAction(self.cuts_dock.toggleViewAction())
+        view_menu.addAction(self.peak_report_dock.toggleViewAction())
 
         restore_layout_action = QAction("Restore Dock Layout", self)
         restore_layout_action.triggered.connect(self._restore_dock_layout)
@@ -622,6 +631,7 @@ class ImgReaderApp(QMainWindow):
         # add_cut_to_list selects each item as it is added; leave no cut active so
         # the restored cuts render as static overlays until the user picks one.
         self._clear_active_cut_selection()
+        self._refresh_peak_report()
 
     def _schedule_session_save(self) -> None:
         """Restart the debounced autosave (no-op while restoring)."""
@@ -1418,6 +1428,7 @@ class ImgReaderApp(QMainWindow):
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
+        self._refresh_peak_report()
         self._schedule_session_save()
     
     def _refresh_hkl_ui(self) -> None:
@@ -1798,6 +1809,56 @@ class ImgReaderApp(QMainWindow):
             fit = data.get('fit') if isinstance(data, dict) else None
             rows.append(self._peak_report_row(idx, item.text(), fit))
         dock.update_rows(rows)
+
+    def _on_export_report_csv(self) -> None:
+        """Write the peak report (raw numeric fit values) to a CSV file."""
+        fitted = []
+        for idx in range(self.cuts_dock.cuts_list.count()):
+            item = self.cuts_dock.cuts_list.item(idx)
+            if item is None:
+                continue
+            data = item.data(Qt.ItemDataRole.UserRole)
+            fit = data.get('fit') if isinstance(data, dict) else None
+            if isinstance(fit, dict):
+                fitted.append((idx, item.text(), fit))
+        if not fitted:
+            self.status_label.setText("Peak report: no fitted cuts to export. Auto-center or split first.")
+            return
+
+        default_name = "peak_report.csv"
+        if self.current_filepath:
+            default_name = os.path.splitext(os.path.basename(self.current_filepath))[0] + "_peaks.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Peak Report", default_name, "CSV files (*.csv);;All files (*)"
+        )
+        if not path:
+            return
+
+        header = [
+            "cut", "name", "H", "K", "L", "center_px_x", "center_px_y",
+            "integrated", "height", "fwhm_px", "eta", "background", "method",
+        ]
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(header)
+                for idx, name, fit in fitted:
+                    hkl = fit.get("center_hkl")
+                    px = fit.get("center_px") or (float("nan"), float("nan"))
+                    writer.writerow([
+                        idx + 1, name,
+                        "" if hkl is None else hkl[0],
+                        "" if hkl is None else hkl[1],
+                        "" if hkl is None else hkl[2],
+                        px[0], px[1],
+                        fit.get("integrated", ""), fit.get("height", ""),
+                        fit.get("fwhm", ""), fit.get("eta", ""),
+                        fit.get("background", ""), fit.get("method", ""),
+                    ])
+        except OSError as exc:
+            QMessageBox.warning(self, "Export failed", f"Could not write the CSV file:\n{exc}")
+            return
+        self.status_label.setText(f"Peak report exported: {os.path.basename(path)} ({len(fitted)} cuts).")
 
     # ------------------------------------------------------------------
     # Programmatic cut creation (multi-peak split / autocut)
@@ -2259,6 +2320,7 @@ class ImgReaderApp(QMainWindow):
         if self.cuts_dock.cuts_list.count() == 0:
             self.active_cut_index = -1
         self._update_view_mouse_mode()
+        self._refresh_peak_report()
         self._schedule_session_save()
     
     def _on_bin_size_changed(self, value: float) -> None:
