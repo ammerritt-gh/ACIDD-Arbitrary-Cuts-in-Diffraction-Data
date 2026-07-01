@@ -40,6 +40,15 @@ def create_plot_dock(parent) -> QDockWidget:
     zoom_layout.addStretch()
     layout.addLayout(zoom_layout)
 
+    # Reciprocal-space info bar: crystal system, per-axis pixel sizes in HKL, and
+    # the fixed Miller index of the slice.  Populated on file load.
+    parent.slice_info_label = QLabel("Load an image to see reciprocal-space pixel sizes.")
+    parent.slice_info_label.setStyleSheet(
+        "QLabel { font-family: 'Courier New', monospace; padding: 2px 4px; }"
+    )
+    parent.slice_info_label.setWordWrap(True)
+    layout.addWidget(parent.slice_info_label)
+
     # Create PyQtGraph ImageView for heatmap display
     parent.image_view = pg.ImageView()
     parent.image_view.ui.roiBtn.hide()  # Hide ROI button

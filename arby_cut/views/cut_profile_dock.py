@@ -32,15 +32,17 @@ class CutProfileDock(QDockWidget):
         layout.addWidget(self.cut_plot)
         self.setWidget(container)
 
-    def update_cut_plot(self, bin_numbers, intensities):
+    def update_cut_plot(self, x_values, intensities, x_label="Bin Number", title="Integrated Intensity"):
         self.cut_plot.clear()
+        self.cut_plot.setLabel('bottom', x_label)
+        self.cut_plot.setTitle(title)
         if (
-            bin_numbers is None
+            x_values is None
             or intensities is None
-            or len(bin_numbers) == 0
+            or len(x_values) == 0
         ):
             return
-        self.cut_plot.plot(bin_numbers, intensities, pen='r', symbol='o', symbolSize=5)
+        self.cut_plot.plot(x_values, intensities, pen='r', symbol='o', symbolSize=5)
 
     def clear_plot(self):
         self.cut_plot.clear()

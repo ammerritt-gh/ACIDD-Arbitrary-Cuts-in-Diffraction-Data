@@ -47,6 +47,11 @@ class ImgReaderModel:
             return {"H": 0.0, "K": 0.0, "L": 0.0}
         return self.reader.get_external_coordinates(x, y) or {}
 
+    def get_slice_geometry(self):
+        if not self.reader:
+            return None
+        return self.reader.get_slice_geometry()
+
 
 class ImgReaderViewModel:
     """ViewModel holding presentation state and operations for ImgReader.
@@ -91,6 +96,59 @@ class ImgReaderViewModel:
         val = self.model.get_pixel_value(x, y)
         coords = self.model.get_external_coordinates(x, y)
         return val, coords
+
+    def get_slice_geometry(self):
+        """Return the affine reciprocal-layer geometry, or ``None`` (pixel-only)."""
+        return self.model.get_slice_geometry()
+
+    def has_hkl(self) -> bool:
+        """True when the open file has a usable pixel<->HKL calibration."""
+        return self.get_slice_geometry() is not None
+
+    @staticmethod
+    def _axis_step_str(vec: np.ndarray) -> str:
+        vec = np.asarray(vec, dtype=np.float64)
+        m = float(np.max(np.abs(vec)))
+        if m <= 0.0:
+            return "0"
+        significant = [i for i, c in enumerate(vec) if abs(c) >= 0.1 * m]
+        if len(significant) == 1:
+            return f"{abs(vec[significant[0]]):.4g}"
+        return f"{float(np.linalg.norm(vec)):.4g}"
+
+    def format_slice_info(self) -> str:
+        """One-line summary of the slice for the image-display info bar."""
+        geom = self.get_slice_geometry()
+        if geom is None:
+            return "No HKL calibration for this file — cuts are defined in pixels."
+
+        dhkl_x, dhkl_y, inv_a = geom.pixel_step_hkl()
+        labels = geom.axis_hkl_labels()
+        name = getattr(geom.layer, "name", None)
+        system = geom.crystal_system()
+        laue = geom.laue_class()
+
+        head_bits = [b for b in (name, system) if b]
+        head = " · ".join(head_bits) if head_bits else "reciprocal layer"
+        if laue:
+            head += f" (Laue {laue})"
+
+        px = f"px {inv_a:.4g} Å⁻¹"
+        axes = (
+            f"X→{labels['x']} {self._axis_step_str(dhkl_x)}, "
+            f"Y→{labels['y']} {self._axis_step_str(dhkl_y)} r.l.u."
+        )
+        parts = [head, px, axes]
+        if labels["fixed"]:
+            parts.append(f"{labels['fixed']} (fixed)")
+        return "   |   ".join(parts)
+
+    def format_axis_labels(self) -> Optional[Dict[str, Any]]:
+        """Axis label dict for relabeling the Fix Horizontal/Vertical controls."""
+        geom = self.get_slice_geometry()
+        if geom is None:
+            return None
+        return geom.axis_hkl_labels()
 
     def configure_intensity_controls(self, data: np.ndarray) -> None:
         finite_mask = np.isfinite(data)
@@ -212,50 +270,152 @@ class ImgReaderViewModel:
         data = self.get_data()
         height, width = data.shape
 
-        # Calculate line parameters
-        dx = x2 - x1
-        dy = y2 - y1
-        line_length = np.sqrt(dx**2 + dy**2)
-
-        if line_length < 1e-6:
+        ux, uy, px, py, bin_numbers, centers = self._cut_bin_centers(
+            x1, y1, x2, y2, step_size
+        )
+        if not centers:
             return np.array([]), np.array([])
 
-        # Unit vector along the line
-        ux = dx / line_length
-        uy = dy / line_length
+        intensities = [
+            self._integrate_box(
+                data, width, height,
+                cx, cy,
+                ux, uy, px, py,
+                step_size, bin_size,
+            )
+            for (cx, cy) in centers
+        ]
 
-        # Unit vector perpendicular to the line
-        px = -uy
-        py = ux
+        return np.array(bin_numbers), np.array(intensities)
 
-        # Number of bins along the line
+    @staticmethod
+    def _cut_bin_centers(
+        x1: float, y1: float, x2: float, y2: float, step_size: float
+    ) -> Tuple[float, float, float, float, List[int], List[Tuple[float, float]]]:
+        """Shared bin geometry for a cut (single source of truth for x-axis + integration).
+
+        Returns ``(ux, uy, px, py, bin_numbers, centers)`` where ``centers`` are the
+        ``(cx, cy)`` pixel coordinates of each integration bin.
+        """
+        dx = x2 - x1
+        dy = y2 - y1
+        line_length = float(np.sqrt(dx * dx + dy * dy))
+        if line_length < 1e-6:
+            return 0.0, 0.0, 0.0, 0.0, [], []
+
+        ux, uy = dx / line_length, dy / line_length
+        px, py = -uy, ux
         num_bins = max(1, int(np.ceil(line_length / step_size)))
 
-        bin_numbers = []
-        intensities = []
-
-        # For each bin along the line
+        bin_numbers: List[int] = []
+        centers: List[Tuple[float, float]] = []
         for bin_idx in range(num_bins):
-            # Center of this bin along the line
             t = (bin_idx + 0.5) * step_size
             if t > line_length:
                 break
-
-            center_x = x1 + t * ux
-            center_y = y1 + t * uy
-
-            # Integrate over the bin area
-            integrated_intensity = self._integrate_box(
-                data, width, height,
-                center_x, center_y,
-                ux, uy, px, py,
-                step_size, bin_size
-            )
-
             bin_numbers.append(bin_idx)
-            intensities.append(integrated_intensity)
+            centers.append((x1 + t * ux, y1 + t * uy))
+        return ux, uy, px, py, bin_numbers, centers
 
-        return np.array(bin_numbers), np.array(intensities)
+    # A Miller index counts as "varying" only if its total change is at least this
+    # fraction of the largest change across the cut; below it is treated as fixed
+    # (kills sub-r.l.u. floating-point drift, e.g. a vertical cut that is nominally
+    # along a single axis).
+    AXIS_VARY_REL_TOL = 0.01
+
+    def format_cut_axis(
+        self, x1: float, y1: float, x2: float, y2: float, step_size: float
+    ) -> Optional[Dict[str, Any]]:
+        """Build a *Smart HKL* x-axis spec for the cut profile.
+
+        Returns ``None`` when the file has no HKL calibration (caller falls back to
+        the bin-number axis).  Otherwise returns ``{x, label, title}``:
+
+        * one Miller index varies -> ``x`` is that index's actual values; ``title`` is
+          the direction tuple, e.g. ``(2.02, 0, L)``;
+        * two+ vary -> the free axes are factored against a single variable ``x`` (the
+          reference axis's signed displacement); ``label`` is the parametric tuple, e.g.
+          ``(1+x, 0, 1-2x)``, and ``title`` is the direction form ``(H, 0, L)``.
+        """
+        geom = self.get_slice_geometry()
+        if geom is None:
+            return None
+        _, _, _, _, _, centers = self._cut_bin_centers(x1, y1, x2, y2, step_size)
+        if not centers:
+            return None
+
+        hkl = np.array([geom.pixel_to_hkl(cx, cy) for (cx, cy) in centers])  # (N, 3)
+        start = hkl[0]
+        delta_total = hkl[-1] - hkl[0]
+        abs_delta = np.abs(delta_total)
+        max_delta = float(abs_delta.max())
+
+        if max_delta <= 0.0:
+            # Degenerate (all bin centres coincide) — nothing meaningful to label.
+            return None
+
+        thr = self.AXIS_VARY_REL_TOL * max_delta
+        varying = [i for i in range(3) if abs_delta[i] >= thr]
+        fixed_means = hkl.mean(axis=0)  # representative value for the fixed axes
+
+        if len(varying) == 1:
+            i = varying[0]
+            return {
+                "x": hkl[:, i],
+                "label": f"{'HKL'[i]} (r.l.u.)",
+                "title": self._direction_tuple(varying, fixed_means),
+            }
+
+        # Two or more free axes: factor them against a single reference variable x.
+        # Reference = smallest-change free axis, so its coefficient is +/-1 and the
+        # faster axes carry the larger honest coefficients (e.g. 1-2x).  x is the
+        # reference's displacement, sign-corrected to run 0 -> |Δref| along the cut.
+        ref = min(varying, key=lambda i: abs_delta[i])
+        x_values = np.sign(delta_total[ref]) * (hkl[:, ref] - start[ref])
+        return {
+            "x": x_values,
+            "label": (
+                self._parametric_tuple(start, delta_total, varying, ref)
+                + f"    x = Δ{'HKL'[ref]} (r.l.u.)"
+            ),
+            "title": self._direction_tuple(varying, fixed_means),
+        }
+
+    @staticmethod
+    def _fmt_num(value: float) -> str:
+        """Honest, tidy number: near-zero -> ``0``, ~4 sig figs, trailing zeros stripped."""
+        if abs(value) < 1e-4:
+            return "0"
+        return f"{float(value):.4g}"
+
+    def _direction_tuple(self, varying, fixed_values) -> str:
+        """``(sH, sK, sL)`` — axis letter where it varies, else the fixed number."""
+        parts = []
+        for i in range(3):
+            if i in varying:
+                parts.append("HKL"[i])
+            else:
+                parts.append(self._fmt_num(fixed_values[i]))
+        return "(" + ", ".join(parts) + ")"
+
+    def _parametric_tuple(self, start, delta_total, varying, ref) -> str:
+        """Factor free axes against ``x`` (the reference axis's displacement).
+
+        e.g. reference H, L changing twice as fast -> ``(1+x, 0, 1-2x)``.
+        """
+        ref_delta = delta_total[ref]
+        parts = []
+        for i in range(3):
+            if i not in varying:
+                parts.append(self._fmt_num(start[i]))
+                continue
+            coeff = delta_total[i] / abs(ref_delta)  # reference gets +/-1
+            s0 = self._fmt_num(start[i])
+            mag = self._fmt_num(abs(coeff))
+            coeff_str = "x" if mag == "1" else f"{mag}x"
+            sign = "-" if coeff < 0 else "+"
+            parts.append(f"{s0}{sign}{coeff_str}")
+        return "(" + ", ".join(parts) + ")"
 
     def _integrate_box(
         self,
@@ -426,11 +586,14 @@ class ImgReaderViewModel:
 
         for x2, y2 in poly:
             intersects = ((y2 > ys) != (y1 > ys))
-            xinters = np.where(
-                np.abs(y1 - y2) < eps,
-                x2,
-                ((x1 - x2) * (ys - y2) / (y1 - y2)) + x2
-            )
+            # Horizontal edges (y1 == y2) make the divide 0/0; np.where discards that
+            # branch, so silence the warning it would otherwise raise.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                xinters = np.where(
+                    np.abs(y1 - y2) < eps,
+                    x2,
+                    ((x1 - x2) * (ys - y2) / (y1 - y2)) + x2
+                )
             inside ^= intersects & (xs < xinters)
             x1, y1 = x2, y2
 

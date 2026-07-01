@@ -8,11 +8,36 @@ needs.  Everything follows the standard Busing & Levy (1967) convention with **n
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
-__all__ = ["UnitCell", "reciprocal_cell", "b_matrix", "reciprocal_metric"]
+__all__ = [
+    "UnitCell",
+    "reciprocal_cell",
+    "b_matrix",
+    "reciprocal_metric",
+    "classify_crystal_system",
+    "LAUE_CODE_NAMES",
+    "laue_class_name",
+]
+
+# CrysAlisPro Laue-group codes (as written in the ``.dcunwarp`` ``lauecode`` field)
+# mapped to their conventional Laue-class symbol.  Unknown codes fall back to a
+# generic label via :func:`laue_class_name`.
+LAUE_CODE_NAMES = {
+    1: "-1",       # triclinic
+    2: "2/m",      # monoclinic
+    3: "mmm",      # orthorhombic
+    4: "4/m",      # tetragonal
+    5: "4/mmm",    # tetragonal
+    6: "-3",       # trigonal
+    7: "-3m",      # trigonal
+    8: "6/m",      # hexagonal
+    9: "6/mmm",    # hexagonal
+    10: "m-3",     # cubic
+    11: "m-3m",    # cubic
+}
 
 
 @dataclass(frozen=True)
@@ -99,3 +124,61 @@ def reciprocal_metric(cell: UnitCell) -> np.ndarray:
 
     B = b_matrix(cell)
     return B.T @ B
+
+
+def classify_crystal_system(
+    cell: UnitCell,
+    length_tol: float = 1e-2,
+    angle_tol: float = 0.5,
+) -> str:
+    """Classify a unit cell into its crystal system from the cell metric.
+
+    Uses relative tolerances so pseudo-symmetric refined cells (e.g. a hexagonal
+    cell whose refined angles are 89.9/120.1 deg) still classify sensibly.
+    ``length_tol`` is a *relative* tolerance on edge lengths; ``angle_tol`` is an
+    absolute tolerance in degrees.  Returns one of ``cubic``, ``hexagonal``,
+    ``trigonal``, ``tetragonal``, ``orthorhombic``, ``monoclinic``, ``triclinic``.
+    """
+
+    a, b, c, alpha, beta, gamma = cell.as_tuple()
+
+    def len_eq(x: float, y: float) -> bool:
+        return abs(x - y) <= length_tol * max(abs(x), abs(y), 1e-9)
+
+    def ang_eq(x: float, y: float) -> bool:
+        return abs(x - y) <= angle_tol
+
+    ab = len_eq(a, b)
+    bc = len_eq(b, c)
+    ac = len_eq(a, c)
+    all_len_eq = ab and bc and ac
+
+    alpha90 = ang_eq(alpha, 90.0)
+    beta90 = ang_eq(beta, 90.0)
+    gamma90 = ang_eq(gamma, 90.0)
+    all_90 = alpha90 and beta90 and gamma90
+    gamma120 = ang_eq(gamma, 120.0)
+
+    if all_len_eq and all_90:
+        return "cubic"
+    if ab and alpha90 and beta90 and gamma120:
+        return "hexagonal"
+    if all_len_eq and ang_eq(alpha, beta) and ang_eq(beta, gamma) and not all_90:
+        return "trigonal"  # rhombohedral setting
+    if ab and all_90:
+        return "tetragonal"
+    if all_90:
+        return "orthorhombic"
+    # Monoclinic: exactly one angle differs from 90 (either setting).
+    ninety_count = sum((alpha90, beta90, gamma90))
+    if ninety_count == 2:
+        return "monoclinic"
+    return "triclinic"
+
+
+def laue_class_name(lauecode: Optional[int]) -> Optional[str]:
+    """Return the Laue-class symbol for a CrysAlisPro ``lauecode`` (or ``None``)."""
+
+    if lauecode is None:
+        return None
+    return LAUE_CODE_NAMES.get(int(lauecode))

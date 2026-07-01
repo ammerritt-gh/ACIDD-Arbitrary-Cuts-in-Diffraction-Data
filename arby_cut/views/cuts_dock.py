@@ -5,8 +5,9 @@ Cuts dock widget for creating and managing arbitrary cuts in image data.
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem, QCheckBox
+    QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
+    QPushButton, QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem,
+    QCheckBox, QRadioButton, QButtonGroup
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
@@ -23,7 +24,11 @@ class CutsDock(QDockWidget):
     step_size_changed = Signal(float)
     fix_horizontal_changed = Signal(bool)
     fix_vertical_changed = Signal(bool)
+    fix_longitudinal_changed = Signal(bool)
+    fix_transverse_changed = Signal(bool)
     show_boxes_toggled = Signal(bool)
+    units_changed = Signal(str)  # "pixels" or "hkl"
+    apply_hkl_endpoints = Signal()
 
     def __init__(self, parent=None):
         """
@@ -57,18 +62,41 @@ class CutsDock(QDockWidget):
         self.make_cut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.make_cut_btn)
 
+        # Units toggle: define cut sizes in pixels or in reciprocal-lattice units.
+        units_layout = QHBoxLayout()
+        units_layout.addWidget(QLabel("Units:"))
+        self.units_group = QButtonGroup(self)
+        self.units_pixels_radio = QRadioButton("Pixels")
+        self.units_pixels_radio.setChecked(True)
+        self.units_hkl_radio = QRadioButton("HKL (r.l.u.)")
+        self.units_hkl_radio.setToolTip(
+            "Define bin/step and endpoints in reciprocal-lattice units.\n"
+            "Requires an HKL-calibrated (unwarp) image."
+        )
+        self.units_group.addButton(self.units_pixels_radio)
+        self.units_group.addButton(self.units_hkl_radio)
+        units_layout.addWidget(self.units_pixels_radio)
+        units_layout.addWidget(self.units_hkl_radio)
+        units_layout.addStretch()
+        controls_layout.addLayout(units_layout)
+
         # Parameters group
         params_layout = QVBoxLayout()
-        
+
         # Bin size control (perpendicular to line)
         bin_layout = QHBoxLayout()
         bin_layout.addWidget(QLabel("Bin size:"))
         self.bin_size_spin = QDoubleSpinBox()
-        self.bin_size_spin.setRange(0.1, 100.0)
+        self.bin_size_spin.setRange(0.1, 1000.0)
         self.bin_size_spin.setValue(2.0)
         self.bin_size_spin.setSingleStep(0.1)
         self.bin_size_spin.setDecimals(2)
-        self.bin_size_spin.setToolTip("Width of the integration box perpendicular to the cut line")
+        self.bin_size_spin.setSuffix(" px")
+        self.bin_size_spin.setToolTip(
+            "Integration-box width perpendicular to the cut line.\n"
+            "Integration is done in pixel space with 5x5 sub-pixel sampling, so "
+            "fractional-pixel (sub-r.l.u.) widths and off-diagonal boxes are supported."
+        )
         bin_layout.addWidget(self.bin_size_spin)
         params_layout.addLayout(bin_layout)
 
@@ -76,10 +104,11 @@ class CutsDock(QDockWidget):
         step_layout = QHBoxLayout()
         step_layout.addWidget(QLabel("Step size:"))
         self.step_size_spin = QDoubleSpinBox()
-        self.step_size_spin.setRange(0.1, 100.0)
+        self.step_size_spin.setRange(0.1, 1000.0)
         self.step_size_spin.setValue(5.0)
         self.step_size_spin.setSingleStep(0.1)
         self.step_size_spin.setDecimals(2)
+        self.step_size_spin.setSuffix(" px")
         self.step_size_spin.setToolTip("Distance between integration boxes along the cut line")
         step_layout.addWidget(self.step_size_spin)
         params_layout.addLayout(step_layout)
@@ -87,6 +116,8 @@ class CutsDock(QDockWidget):
         controls_layout.addLayout(params_layout)
         controls_group.setLayout(controls_layout)
         layout.addWidget(controls_group)
+
+        layout.addWidget(self._create_endpoints_group())
 
         # Cut list (for managing multiple cuts)
         list_group = QGroupBox("Active Cuts")
@@ -116,9 +147,17 @@ class CutsDock(QDockWidget):
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)
         self.step_size_spin.valueChanged.connect(self._on_step_size_changed)
-        self.fix_horizontal_btn.toggled.connect(self._on_fix_horizontal_toggled)
-        self.fix_vertical_btn.toggled.connect(self._on_fix_vertical_toggled)
+        self.fix_horizontal_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("horizontal", c))
+        self.fix_vertical_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("vertical", c))
+        self.fix_longitudinal_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("longitudinal", c))
+        self.fix_transverse_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("transverse", c))
         self.show_boxes_check.toggled.connect(self.show_boxes_toggled.emit)
+        self.units_pixels_radio.toggled.connect(self._on_units_toggled)
+        self.apply_endpoints_btn.clicked.connect(self.apply_hkl_endpoints.emit)
 
     def _on_make_cut_clicked(self):
         """Handle make cut button click."""
@@ -133,6 +172,45 @@ class CutsDock(QDockWidget):
         self.delete_cut_btn.setEnabled(row >= 0)
         if row >= 0:
             self.cut_selected.emit(row)
+
+    def _create_endpoints_group(self) -> QGroupBox:
+        """Group for reading/setting the cut endpoints in HKL (shown in HKL mode)."""
+        self.endpoints_group = QGroupBox("Endpoints (HKL)")
+        grid = QGridLayout()
+        grid.addWidget(QLabel("H"), 0, 1)
+        grid.addWidget(QLabel("K"), 0, 2)
+        grid.addWidget(QLabel("L"), 0, 3)
+        grid.addWidget(QLabel("Start"), 1, 0)
+        grid.addWidget(QLabel("End"), 2, 0)
+
+        def _make_spin() -> QDoubleSpinBox:
+            spin = QDoubleSpinBox()
+            spin.setRange(-1000.0, 1000.0)
+            spin.setDecimals(4)
+            spin.setSingleStep(0.01)
+            return spin
+
+        self.start_hkl_spins = [_make_spin() for _ in range(3)]
+        self.end_hkl_spins = [_make_spin() for _ in range(3)]
+        for col, spin in enumerate(self.start_hkl_spins, start=1):
+            grid.addWidget(spin, 1, col)
+        for col, spin in enumerate(self.end_hkl_spins, start=1):
+            grid.addWidget(spin, 2, col)
+
+        self.apply_endpoints_btn = QPushButton("Set endpoints")
+        self.apply_endpoints_btn.setToolTip(
+            "Move the active cut's Start/End markers to these HKL coordinates "
+            "(projected into the slice plane)."
+        )
+        grid.addWidget(self.apply_endpoints_btn, 3, 0, 1, 4)
+
+        self.endpoints_group.setLayout(grid)
+        self.endpoints_group.setVisible(False)
+        return self.endpoints_group
+
+    def _on_units_toggled(self, _checked: bool) -> None:
+        """Emit the current units whenever the toggle changes."""
+        self.units_changed.emit(self.get_units())
 
     def _on_bin_size_changed(self, value):
         """Handle bin size change."""
@@ -227,20 +305,129 @@ class CutsDock(QDockWidget):
         """Get the current step size value."""
         return self.step_size_spin.value()
 
+    def get_units(self) -> str:
+        """Return the active unit mode: ``"hkl"`` or ``"pixels"``."""
+        return "hkl" if self.units_hkl_radio.isChecked() else "pixels"
+
+    def set_units(self, mode: str, bin_value: float, step_value: float) -> None:
+        """Set the unit mode + values programmatically (no ``units_changed`` emit)."""
+        for radio in (self.units_pixels_radio, self.units_hkl_radio):
+            radio.blockSignals(True)
+        target = self.units_hkl_radio if mode == "hkl" else self.units_pixels_radio
+        target.setChecked(True)
+        for radio in (self.units_pixels_radio, self.units_hkl_radio):
+            radio.blockSignals(False)
+        self.apply_unit_mode(mode, bin_value, step_value)
+
+    def set_hkl_available(self, available: bool) -> None:
+        """Enable/disable the HKL unit option based on calibration availability."""
+        self.units_hkl_radio.setEnabled(available)
+        if not available and self.units_hkl_radio.isChecked():
+            block = self.units_pixels_radio.blockSignals(True)
+            self.units_pixels_radio.setChecked(True)
+            self.units_pixels_radio.blockSignals(block)
+            self.apply_unit_mode("pixels", self.bin_size_spin.value(), self.step_size_spin.value())
+
+    def apply_unit_mode(self, mode: str, bin_value: float, step_value: float) -> None:
+        """Reconfigure the bin/step spinboxes for ``mode`` and set converted values.
+
+        Signals are suppressed so callers can recompute the active cut once
+        afterwards rather than on every field mutation.
+        """
+        if mode == "hkl":
+            # r.l.u. steps can be very small on fine reciprocal maps, so keep 6
+            # decimals to avoid losing precision when converting to/from pixels.
+            suffix, decimals, single_step, minv, maxv = " r.l.u.", 6, 0.0001, 0.000001, 100.0
+        else:
+            suffix, decimals, single_step, minv, maxv = " px", 2, 0.1, 0.1, 1000.0
+        for spin, value in ((self.bin_size_spin, bin_value), (self.step_size_spin, step_value)):
+            block = spin.blockSignals(True)
+            spin.setDecimals(decimals)
+            spin.setRange(minv, maxv)
+            spin.setSingleStep(single_step)
+            spin.setSuffix(suffix)
+            spin.setValue(value)
+            spin.blockSignals(block)
+        self.endpoints_group.setVisible(mode == "hkl")
+
+    def set_endpoint_fields(self, start_hkl, end_hkl) -> None:
+        """Display the given Start/End HKL triples (signals suppressed)."""
+        for spins, hkl in ((self.start_hkl_spins, start_hkl), (self.end_hkl_spins, end_hkl)):
+            for spin, value in zip(spins, hkl):
+                block = spin.blockSignals(True)
+                spin.setValue(float(value))
+                spin.blockSignals(block)
+
+    def get_endpoint_fields(self):
+        """Return the entered ``((Hs, Ks, Ls), (He, Ke, Le))`` endpoints."""
+        start = tuple(spin.value() for spin in self.start_hkl_spins)
+        end = tuple(spin.value() for spin in self.end_hkl_spins)
+        return start, end
+
+    def set_endpoints_enabled(self, enabled: bool) -> None:
+        """Enable the endpoint entry fields (disabled when no active cut)."""
+        self.apply_endpoints_btn.setEnabled(enabled)
+        for spin in (*self.start_hkl_spins, *self.end_hkl_spins):
+            spin.setEnabled(enabled)
+
+    def set_axis_lock_labels(self, x_label=None, y_label=None) -> None:
+        """Relabel the Fix Horizontal/Vertical buttons with their HKL directions."""
+        if x_label:
+            self.fix_horizontal_btn.setText(f"Fix Horizontal → {x_label}")
+        else:
+            self.fix_horizontal_btn.setText("Fix Horizontal")
+        if y_label:
+            self.fix_vertical_btn.setText(f"Fix Vertical → {y_label}")
+        else:
+            self.fix_vertical_btn.setText("Fix Vertical")
+
     def set_cut_active(self, active: bool):
         """Enable or disable cut creation mode."""
         self.make_cut_btn.setChecked(active) if hasattr(self.make_cut_btn, 'setChecked') else None
 
     def _create_constraint_controls(self):
-        layout = QHBoxLayout()
+        """Four mutually-exclusive orientation locks for the active cut."""
+        layout = QVBoxLayout()
+
+        axis_row = QHBoxLayout()
         self.fix_horizontal_btn = QPushButton("Fix Horizontal")
         self.fix_horizontal_btn.setCheckable(True)
-        layout.addWidget(self.fix_horizontal_btn)
-
         self.fix_vertical_btn = QPushButton("Fix Vertical")
         self.fix_vertical_btn.setCheckable(True)
-        layout.addWidget(self.fix_vertical_btn)
-        layout.addStretch()
+        axis_row.addWidget(self.fix_horizontal_btn)
+        axis_row.addWidget(self.fix_vertical_btn)
+
+        lt_row = QHBoxLayout()
+        self.fix_longitudinal_btn = QPushButton("Longitudinal (L)")
+        self.fix_longitudinal_btn.setCheckable(True)
+        self.fix_longitudinal_btn.setToolTip(
+            "Orient the cut radially toward the reciprocal origin (0,0,0), projected "
+            "into the slice plane. Approximate for slices that don't contain the origin."
+        )
+        self.fix_transverse_btn = QPushButton("Transverse (T)")
+        self.fix_transverse_btn.setCheckable(True)
+        self.fix_transverse_btn.setToolTip(
+            "Orient the cut perpendicular to the radial (longitudinal) direction, "
+            "within the slice plane."
+        )
+        lt_row.addWidget(self.fix_longitudinal_btn)
+        lt_row.addWidget(self.fix_transverse_btn)
+
+        layout.addLayout(axis_row)
+        layout.addLayout(lt_row)
+
+        self._orientation_btns = {
+            "horizontal": self.fix_horizontal_btn,
+            "vertical": self.fix_vertical_btn,
+            "longitudinal": self.fix_longitudinal_btn,
+            "transverse": self.fix_transverse_btn,
+        }
+        self._orientation_signals = {
+            "horizontal": self.fix_horizontal_changed,
+            "vertical": self.fix_vertical_changed,
+            "longitudinal": self.fix_longitudinal_changed,
+            "transverse": self.fix_transverse_changed,
+        }
         return layout
 
     def _create_visualization_controls(self):
@@ -251,39 +438,44 @@ class CutsDock(QDockWidget):
         layout.addStretch()
         return layout
 
-    def _on_fix_horizontal_toggled(self, checked: bool):
-        self._sync_horizontal_state(checked)
-        self.fix_horizontal_changed.emit(checked)
+    def _on_orientation_toggled(self, name: str, checked: bool) -> None:
+        """Enforce single-orientation exclusivity, then emit the matching signal."""
+        if checked:
+            for other, btn in self._orientation_btns.items():
+                if other != name and btn.isChecked():
+                    block = btn.blockSignals(True)
+                    btn.setChecked(False)
+                    btn.blockSignals(block)
+        self._orientation_signals[name].emit(checked)
 
-    def _on_fix_vertical_toggled(self, checked: bool):
-        self._sync_vertical_state(checked)
-        self.fix_vertical_changed.emit(checked)
+    def set_lt_available(self, available: bool) -> None:
+        """Enable the longitudinal/transverse locks (need HKL calibration)."""
+        for btn in (self.fix_longitudinal_btn, self.fix_transverse_btn):
+            if not available and btn.isChecked():
+                block = btn.blockSignals(True)
+                btn.setChecked(False)
+                btn.blockSignals(block)
+            btn.setEnabled(available)
 
-    def _sync_horizontal_state(self, checked: bool) -> None:
-        self.fix_vertical_btn.setEnabled(not checked)
-        if checked and self.fix_vertical_btn.isChecked():
-            block = self.fix_vertical_btn.blockSignals(True)
-            self.fix_vertical_btn.setChecked(False)
-            self.fix_vertical_btn.blockSignals(block)
+    def set_orientation_checked(self, name) -> None:
+        """Programmatically set the active orientation (``None`` clears all)."""
+        for key, btn in self._orientation_btns.items():
+            block = btn.blockSignals(True)
+            btn.setChecked(key == name)
+            btn.blockSignals(block)
 
-    def _sync_vertical_state(self, checked: bool) -> None:
-        self.fix_horizontal_btn.setEnabled(not checked)
-        if checked and self.fix_horizontal_btn.isChecked():
-            block = self.fix_horizontal_btn.blockSignals(True)
-            self.fix_horizontal_btn.setChecked(False)
-            self.fix_horizontal_btn.blockSignals(block)
-
+    # Backward-compatible wrappers used by the main window.
     def set_horizontal_checked(self, checked: bool) -> None:
-        block = self.fix_horizontal_btn.blockSignals(True)
-        self.fix_horizontal_btn.setChecked(checked)
-        self.fix_horizontal_btn.blockSignals(block)
-        self._sync_horizontal_state(checked)
+        self.set_orientation_checked("horizontal" if checked else None)
 
     def set_vertical_checked(self, checked: bool) -> None:
-        block = self.fix_vertical_btn.blockSignals(True)
-        self.fix_vertical_btn.setChecked(checked)
-        self.fix_vertical_btn.blockSignals(block)
-        self._sync_vertical_state(checked)
+        self.set_orientation_checked("vertical" if checked else None)
+
+    def set_longitudinal_checked(self, checked: bool) -> None:
+        self.set_orientation_checked("longitudinal" if checked else None)
+
+    def set_transverse_checked(self, checked: bool) -> None:
+        self.set_orientation_checked("transverse" if checked else None)
 
     def set_show_boxes_checked(self, checked: bool) -> None:
         block = self.show_boxes_check.blockSignals(True)

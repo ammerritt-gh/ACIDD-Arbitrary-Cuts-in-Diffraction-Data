@@ -21,7 +21,12 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .crystal import UnitCell, b_matrix
+from .crystal import (
+    UnitCell,
+    b_matrix,
+    classify_crystal_system,
+    laue_class_name,
+)
 from .dcunwarp_reader import UnwarpLayer, match_image_layer, read_dcunwarp
 from .par_reader import ParGeometry, read_par
 
@@ -76,6 +81,21 @@ class _GridMixin:
 # --------------------------------------------------------------------------- #
 
 
+def _format_hkl_direction(vec: np.ndarray, rel_tol: float = 0.1) -> str:
+    """Format a reciprocal direction as a short axis label (``H``, ``H+K``, ...)."""
+
+    vec = np.asarray(vec, dtype=np.float64)
+    m = float(np.max(np.abs(vec)))
+    if m < 1e-30:
+        return "0"
+    parts: List[str] = []
+    for name, comp in zip("HKL", vec):
+        if abs(comp) >= rel_tol * m:
+            sign = "-" if comp < 0 else ("+" if parts else "")
+            parts.append(f"{sign}{name}")
+    return "".join(parts) if parts else "0"
+
+
 class AffinePlaneConverter(_GridMixin):
     """Affine pixel -> HKL map for a CrysAlisPro unwarp reciprocal-space layer.
 
@@ -98,6 +118,8 @@ class AffinePlaneConverter(_GridMixin):
         B: np.ndarray,
         center: Tuple[float, float],
         scale: float,
+        cell: Optional[UnitCell] = None,
+        layer: Optional[UnwarpLayer] = None,
     ) -> None:
         self.Os = np.asarray(Os, dtype=np.float64)
         self.L1 = np.asarray(L1, dtype=np.float64)
@@ -106,6 +128,10 @@ class AffinePlaneConverter(_GridMixin):
         self.B_inv = np.linalg.inv(self.B)
         self.center = (float(center[0]), float(center[1]))
         self.scale = float(scale)
+        # Retained for display/derived geometry (crystal system, axis labels,
+        # Laue class); not needed by the core pixel->HKL map itself.
+        self.cell = cell
+        self.layer = layer
 
         u1 = self.B @ self.L1
         u2 = self.B @ self.L2
@@ -142,7 +168,10 @@ class AffinePlaneConverter(_GridMixin):
             if not layer.res:
                 raise PixelConverterError("Layer has no 'res'; cannot default the scale.")
             scale = width / layer.res
-        return cls(layer.Os, layer.L1, layer.L2, b_matrix(cell), center, scale)
+        return cls(
+            layer.Os, layer.L1, layer.L2, b_matrix(cell), center, scale,
+            cell=cell, layer=layer,
+        )
 
     def map_pixels(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
         xs = np.asarray(xs, dtype=np.float64)
@@ -153,7 +182,140 @@ class AffinePlaneConverter(_GridMixin):
         return self.Os + q @ self.B_inv.T
 
     def with_scale(self, scale: float) -> "AffinePlaneConverter":
-        return AffinePlaneConverter(self.Os, self.L1, self.L2, self.B, self.center, scale)
+        return AffinePlaneConverter(
+            self.Os, self.L1, self.L2, self.B, self.center, scale,
+            cell=self.cell, layer=self.layer,
+        )
+
+    # ------------------------------------------------------------------ #
+    # Derived geometry (pixel sizes, inverse map, axis labels, L/T)
+    # ------------------------------------------------------------------ #
+
+    def pixel_step_hkl(self) -> Tuple[np.ndarray, np.ndarray, float]:
+        """Return ``(dHKL_x, dHKL_y, inv_angstrom_per_px)``.
+
+        ``dHKL_x``/``dHKL_y`` are the change in ``(H, K, L)`` for a one-pixel step
+        along image-X / image-Y (in reciprocal-lattice units).  Because ``x_hat``
+        and ``y_hat`` are unit vectors in 1/A, the pixel is an isotropic
+        ``inv_angstrom_per_px`` square in reciprocal Angstrom; the r.l.u. steps
+        differ between axes exactly as the cell metric (via ``B_inv``) dictates.
+        """
+
+        dhkl_x = (self.B_inv @ self.x_hat) / self.scale
+        dhkl_y = (self.B_inv @ self.y_hat) / self.scale
+        return dhkl_x, dhkl_y, 1.0 / self.scale
+
+    def hkl_to_pixel(self, hkl: Sequence[float]) -> Tuple[float, float, float]:
+        """Inverse map: ``(H, K, L) -> (x, y, out_of_plane_inv_A)``.
+
+        ``out_of_plane_inv_A`` is how far (in 1/A) the requested HKL sits off the
+        slice plane; it is ~0 for points that genuinely lie in the layer and can be
+        used to warn/snap when a user types an off-plane HKL.
+        """
+
+        h = np.asarray(hkl, dtype=np.float64)
+        q = self.B @ (h - self.Os)  # reciprocal offset from the layer origin, 1/A
+        a = float(np.dot(q, self.x_hat))
+        b = float(np.dot(q, self.y_hat))
+        x = a * self.scale + self.center[0]
+        y = b * self.scale + self.center[1]
+        residual = q - a * self.x_hat - b * self.y_hat
+        return x, y, float(np.linalg.norm(residual))
+
+    def hkl_delta_per_pixel(self, dx: float, dy: float) -> np.ndarray:
+        """ΔHKL for a one-pixel step along the (unit) pixel direction ``(dx, dy)``."""
+
+        phys = (dx * self.x_hat + dy * self.y_hat) / self.scale  # 1/A
+        return self.B_inv @ phys
+
+    def rlu_per_pixel_along(self, dx: float, dy: float) -> float:
+        """Reciprocal-lattice distance covered per pixel along direction ``(dx, dy)``.
+
+        ``(dx, dy)`` should be a unit pixel vector.  Returns the Euclidean norm of
+        the ΔHKL vector, which reduces to the per-pixel step of a single Miller
+        index when the direction is axis-aligned.
+        """
+
+        return float(np.linalg.norm(self.hkl_delta_per_pixel(dx, dy)))
+
+    def fixed_index(self, rel_tol: float = 1e-3) -> Optional[int]:
+        """Index (0/1/2 -> H/K/L) of the Miller component held constant on the layer.
+
+        Returns ``None`` if no single component is fixed (an oblique/skew layer).
+        """
+
+        dx, dy, _ = self.pixel_step_hkl()
+        scale_ref = max(float(np.max(np.abs(dx))), float(np.max(np.abs(dy))), 1e-30)
+        thr = rel_tol * scale_ref
+        for i in range(3):
+            if abs(dx[i]) < thr and abs(dy[i]) < thr:
+                return i
+        return None
+
+    def axis_hkl_labels(self) -> dict:
+        """Human labels tying image axes to reciprocal directions.
+
+        Returns a dict with ``x``/``y`` short labels (e.g. ``"H"``, ``"H+K"``),
+        the full ``x_vec``/``y_vec`` per-pixel r.l.u. steps, and ``fixed`` (e.g.
+        ``"L = 0.000"``) or ``None``.
+        """
+
+        dhkl_x, dhkl_y, _ = self.pixel_step_hkl()
+        fixed_i = self.fixed_index()
+        fixed = None
+        if fixed_i is not None:
+            fixed = f"{'HKL'[fixed_i]} = {self.Os[fixed_i]:.3f}"
+        return {
+            "x": _format_hkl_direction(dhkl_x),
+            "y": _format_hkl_direction(dhkl_y),
+            "x_vec": dhkl_x,
+            "y_vec": dhkl_y,
+            "fixed": fixed,
+        }
+
+    def radial_transverse(self, xc: float, yc: float) -> Tuple[np.ndarray, np.ndarray, float]:
+        """In-plane longitudinal / transverse directions at a pixel.
+
+        ``L`` points along the in-plane projection of the radial direction from the
+        reciprocal origin (0,0,0) to the pixel; ``T`` is perpendicular to it within
+        the slice.  Both are returned as unit *pixel-space* directions (pixel and
+        reciprocal-Angstrom axes are related by a uniform scale, so an in-plane
+        physical direction maps to the same pixel direction).  ``tilt_deg`` is the
+        angle between the true radial direction and the slice plane -- how good the
+        L/T approximation is for a slice that doesn't contain the origin.
+        """
+
+        h = np.asarray(self.pixel_to_hkl(xc, yc), dtype=np.float64)
+        Q = self.B @ h  # absolute reciprocal position from (0,0,0), 1/A
+        a = float(np.dot(Q, self.x_hat))
+        b = float(np.dot(Q, self.y_hat))
+        par_norm = float(np.hypot(a, b))
+        if par_norm < 1e-12:
+            l_dir = np.array([1.0, 0.0])  # radial is essentially out-of-plane here
+        else:
+            l_dir = np.array([a, b]) / par_norm
+        t_dir = np.array([-l_dir[1], l_dir[0]])
+
+        q_norm = float(np.linalg.norm(Q))
+        if q_norm < 1e-12:
+            tilt_deg = 0.0
+        else:
+            out_of_plane = float(np.sqrt(max(0.0, q_norm * q_norm - par_norm * par_norm)))
+            tilt_deg = float(np.degrees(np.arcsin(np.clip(out_of_plane / q_norm, 0.0, 1.0))))
+        return l_dir, t_dir, tilt_deg
+
+    def crystal_system(self) -> Optional[str]:
+        """Crystal system classified from the stored cell (``None`` if unknown)."""
+
+        if self.cell is None:
+            return None
+        return classify_crystal_system(self.cell)
+
+    def laue_class(self) -> Optional[str]:
+        """Laue-class symbol from the stored layer's ``lauecode`` (``None`` if unknown)."""
+
+        code = getattr(self.layer, "lauecode", None)
+        return laue_class_name(code)
 
     def calibrate_scale(self, peaks_xy: np.ndarray, tol: float = 0.25) -> float:
         """Refine ``scale`` so detected Bragg peaks land on integer HKL.

@@ -11,6 +11,7 @@ from typing import Optional, Tuple, Dict, Any, cast
 import numpy as np
 
 from .pixel_converter import (
+    AffinePlaneConverter,
     PixelConverter,
     PixelConverterError,
     build_converter_for_img,
@@ -274,6 +275,18 @@ class ImgReader:
             'value': self.get_pixel_value(x, y)
         }
     
+    def get_slice_geometry(self) -> Optional[AffinePlaneConverter]:
+        """Return the affine reciprocal-layer geometry for the open file, if any.
+
+        Provides the derived-geometry helpers (pixel sizes in HKL, HKL<->pixel,
+        axis labels, longitudinal/transverse directions).  Returns ``None`` for
+        legacy/goniometer converters or when no converter could be built, so HKL
+        features degrade gracefully to the pixel-only path.
+        """
+        if isinstance(self.pixel_converter, AffinePlaneConverter):
+            return self.pixel_converter
+        return None
+
     def get_header(self) -> Dict:
         """
         Get the image header metadata.

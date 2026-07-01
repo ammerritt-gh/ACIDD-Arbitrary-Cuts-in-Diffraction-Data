@@ -93,6 +93,8 @@ class ImgReaderApp(QMainWindow):
         self.active_cut_index = -1
         self.fix_horizontal = False
         self.fix_vertical = False
+        self.fix_longitudinal = False
+        self.fix_transverse = False
         self._suppress_marker_callback = False
         self._crosshair_box_item = None
         self._crosshair_h_line = None
@@ -166,6 +168,10 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.cut_selected.connect(self._on_cut_selected)
         self.cuts_dock.fix_horizontal_changed.connect(self._on_fix_horizontal_changed)
         self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
+        self.cuts_dock.fix_longitudinal_changed.connect(self._on_fix_longitudinal_changed)
+        self.cuts_dock.fix_transverse_changed.connect(self._on_fix_transverse_changed)
+        self.cuts_dock.units_changed.connect(self._on_units_changed)
+        self.cuts_dock.apply_hkl_endpoints.connect(self._on_apply_hkl_endpoints)
 
     def _register_shortcuts(self) -> None:
         """Register hotkeys for deselecting and selecting cuts."""
@@ -301,41 +307,51 @@ class ImgReaderApp(QMainWindow):
         super().keyPressEvent(event)
     
     def _on_fix_horizontal_changed(self, checked: bool) -> None:
-        """Update horizontal constraint flag and reapply if needed."""
-        if self.active_cut_index < 0:
-            if checked:
-                self.cuts_dock.set_horizontal_checked(False)
-            self.fix_horizontal = False
-            return
+        self._apply_orientation("horizontal", checked)
 
-        self.fix_horizontal = checked
-        if checked:
-            # Vertical must be cleared because the dock suppresses its signal when forcing it off.
-            if self.fix_vertical:
-                self.fix_vertical = False
-                self.cuts_dock.set_vertical_checked(False)
-            self._enforce_axis_constraints()
-            if len(self.cut_markers) == 2:
-                self._on_marker_moved(None)
-        self._persist_active_cut_constraints()
-    
     def _on_fix_vertical_changed(self, checked: bool) -> None:
-        """Update vertical constraint flag and reapply if needed."""
+        self._apply_orientation("vertical", checked)
+
+    def _on_fix_longitudinal_changed(self, checked: bool) -> None:
+        self._apply_orientation("longitudinal", checked)
+
+    def _on_fix_transverse_changed(self, checked: bool) -> None:
+        self._apply_orientation("transverse", checked)
+
+    def _apply_orientation(self, name: str, checked: bool) -> None:
+        """Set the active orientation lock (H/V/L/T are mutually exclusive)."""
+        # The dock enforces button exclusivity; mirror that in the flags.
+        self.fix_horizontal = name == "horizontal" and checked
+        self.fix_vertical = name == "vertical" and checked
+        self.fix_longitudinal = name == "longitudinal" and checked
+        self.fix_transverse = name == "transverse" and checked
+
         if self.active_cut_index < 0:
             if checked:
-                self.cuts_dock.set_vertical_checked(False)
-            self.fix_vertical = False
+                self.cuts_dock.set_orientation_checked(None)
+            self.fix_horizontal = self.fix_vertical = False
+            self.fix_longitudinal = self.fix_transverse = False
+            self.status_label.setText("Select or create a cut before locking its orientation.")
             return
 
-        self.fix_vertical = checked
-        if checked:
-            if self.fix_horizontal:
-                self.fix_horizontal = False
-                self.cuts_dock.set_horizontal_checked(False)
-            self._enforce_axis_constraints()
-            if len(self.cut_markers) == 2:
-                self._on_marker_moved(None)
+        if checked and len(self.cut_markers) == 2:
+            self._enforce_orientation()
+            self._on_marker_moved(None)
+            if self.fix_longitudinal or self.fix_transverse:
+                self._report_lt_tilt()
         self._persist_active_cut_constraints()
+
+    def _report_lt_tilt(self) -> None:
+        """Show the L/T out-of-plane tilt so the approximation quality is visible."""
+        geom = self.vm.get_slice_geometry()
+        if geom is None or self.current_cut_coords is None:
+            return
+        x1, y1, x2, y2 = self.current_cut_coords
+        _, _, tilt = geom.radial_transverse((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+        mode = "Longitudinal" if self.fix_longitudinal else "Transverse"
+        self.status_label.setText(
+            f"{mode} lock — radial direction is {tilt:.1f}° out of the slice plane."
+        )
     
     def zoom_in(self) -> None:
         """Zoom in on the image."""
@@ -389,6 +405,8 @@ class ImgReaderApp(QMainWindow):
             self.high_slider.setEnabled(True)
             self._update_canvas(data)
             self.show_file_summary()
+            self._update_slice_info_bar()
+            self._refresh_hkl_ui()
         except Exception as exc:
             QMessageBox.critical(self, "Failed to load image", str(exc))
             if self.reader:
@@ -423,7 +441,7 @@ class ImgReaderApp(QMainWindow):
             header_lines.append("  <no metadata in header>")
         
         filepath_display = self.current_filepath or "<unknown file>"
-        
+
         summary = (
             f"File: {filepath_display}\n"
             f"Shape: {width} x {height} (width x height)\n"
@@ -432,11 +450,50 @@ class ImgReaderApp(QMainWindow):
             f"  max: {stats['max']:.3f}\n"
             f"  mean: {stats['mean']:.3f}\n"
             f"  center pixel value: {center_value:.3f}\n\n"
-            f"Header preview (first {len(header_lines)} entries):\n"
+            + self._crystallography_summary()
+            + f"Header preview (first {len(header_lines)} entries):\n"
             + "\n".join(header_lines)
         )
-        
+
         self.details_text.setPlainText(summary)
+
+    def _crystallography_summary(self) -> str:
+        """Reciprocal-space block for the file details panel (empty if uncalibrated)."""
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return "Reciprocal space: no HKL calibration for this file.\n\n"
+        cell = geom.cell
+        dhkl_x, dhkl_y, inv_a = geom.pixel_step_hkl()
+        labels = geom.axis_hkl_labels()
+        lines = ["Reciprocal space:"]
+        if getattr(geom.layer, "name", None):
+            lines.append(f"  layer: {geom.layer.name}")
+        if cell is not None:
+            lines.append(
+                f"  cell: a={cell.a:.4f} b={cell.b:.4f} c={cell.c:.4f} "
+                f"alpha={cell.alpha:.3f} beta={cell.beta:.3f} gamma={cell.gamma:.3f}"
+            )
+        system = geom.crystal_system()
+        laue = geom.laue_class()
+        sys_line = f"  system: {system or 'unknown'}"
+        if laue:
+            sys_line += f"  (Laue {laue})"
+        lines.append(sys_line)
+        lines.append(f"  pixel size: {inv_a:.5g} 1/A (isotropic in reciprocal Angstrom)")
+        lines.append(f"  image-X -> {labels['x']}  step {dhkl_x} r.l.u./px")
+        lines.append(f"  image-Y -> {labels['y']}  step {dhkl_y} r.l.u./px")
+        if labels["fixed"]:
+            lines.append(f"  fixed: {labels['fixed']}")
+        return "\n".join(lines) + "\n\n"
+
+    def _update_slice_info_bar(self) -> None:
+        """Refresh the reciprocal-space info bar above the image."""
+        if not hasattr(self, "slice_info_label"):
+            return
+        try:
+            self.slice_info_label.setText(self.vm.format_slice_info())
+        except Exception as exc:  # pragma: no cover - display only
+            self.slice_info_label.setText(f"Slice info unavailable: {exc}")
     
     def _update_canvas(self, data: np.ndarray) -> None:
         """Render the image data as a heatmap using PyQtGraph."""
@@ -958,37 +1015,175 @@ class ImgReaderApp(QMainWindow):
             'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
             'bin_size': self.cuts_dock.get_bin_size(),
             'step_size': self.cuts_dock.get_step_size(),
+            'units': self.cuts_dock.get_units(),
             'color': cut_color.name(),
             'fix_horizontal': self.fix_horizontal,
             'fix_vertical': self.fix_vertical,
+            'fix_longitudinal': self.fix_longitudinal,
+            'fix_transverse': self.fix_transverse,
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
         self.cuts_dock.set_cut_color(new_index, cut_color)
         self.active_cut_index = new_index
         self._style_active_cut_line()
         self._apply_active_marker_styles()
+        self.cuts_dock.set_endpoints_enabled(self.vm.has_hkl())
+        self._update_endpoint_fields()
 
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
     
+    def _refresh_hkl_ui(self) -> None:
+        """Sync HKL-dependent controls to the freshly loaded file's calibration."""
+        has_hkl = self.vm.has_hkl()
+        self.cuts_dock.set_hkl_available(has_hkl)
+        self.cuts_dock.set_lt_available(has_hkl)
+        labels = self.vm.format_axis_labels()
+        if labels:
+            self.cuts_dock.set_axis_lock_labels(labels.get('x'), labels.get('y'))
+        else:
+            self.cuts_dock.set_axis_lock_labels(None, None)
+        self.cuts_dock.set_endpoints_enabled(has_hkl and self.active_cut_index >= 0)
+
+    def _active_rlu_per_pixel(self) -> tuple[float, float]:
+        """Return ``(rlu_per_px_parallel, rlu_per_px_perp)`` for the active cut.
+
+        Falls back to the image-X (parallel) / image-Y (perpendicular) axes when no
+        cut is active, so unit conversions still have a sensible basis.
+        """
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return 0.0, 0.0
+        if self.current_cut_coords is not None:
+            x1, y1, x2, y2 = self.current_cut_coords
+            dx, dy = x2 - x1, y2 - y1
+            length = float(np.hypot(dx, dy))
+            if length >= 1e-9:
+                ux, uy = dx / length, dy / length
+                return (
+                    geom.rlu_per_pixel_along(ux, uy),
+                    geom.rlu_per_pixel_along(-uy, ux),
+                )
+        return geom.rlu_per_pixel_along(1.0, 0.0), geom.rlu_per_pixel_along(0.0, 1.0)
+
+    def _entered_bin_step_pixels(self, x1: float, y1: float, x2: float, y2: float) -> tuple[float, float]:
+        """Convert the entered bin/step to pixels for the integration core."""
+        bin_val = self.cuts_dock.get_bin_size()
+        step_val = self.cuts_dock.get_step_size()
+        if self.cuts_dock.get_units() != "hkl":
+            return bin_val, step_val
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return bin_val, step_val
+        dx, dy = x2 - x1, y2 - y1
+        length = float(np.hypot(dx, dy))
+        if length < 1e-9:
+            return bin_val, step_val
+        ux, uy = dx / length, dy / length
+        rlu_par = geom.rlu_per_pixel_along(ux, uy)
+        rlu_perp = geom.rlu_per_pixel_along(-uy, ux)
+        step_px = step_val / rlu_par if rlu_par > 0 else step_val
+        bin_px = bin_val / rlu_perp if rlu_perp > 0 else bin_val
+        return bin_px, step_px
+
+    def _on_units_changed(self, mode: str) -> None:
+        """User toggled the pixels<->HKL units; convert values and recompute."""
+        rlu_par, rlu_perp = self._active_rlu_per_pixel()
+        bin_val = self.cuts_dock.get_bin_size()
+        step_val = self.cuts_dock.get_step_size()
+        if rlu_par > 0 and rlu_perp > 0:
+            if mode == "hkl":
+                bin_val, step_val = bin_val * rlu_perp, step_val * rlu_par
+            else:
+                bin_val, step_val = bin_val / rlu_perp, step_val / rlu_par
+        self.cuts_dock.apply_unit_mode(mode, bin_val, step_val)
+        self.cuts_dock.set_endpoints_enabled(self.vm.has_hkl() and self.active_cut_index >= 0)
+        if self.active_cut_index >= 0:
+            self._persist_active_cut_units()
+            self._update_endpoint_fields()
+            self._compute_and_display_cut()
+
+    def _persist_active_cut_units(self) -> None:
+        """Save the current unit mode + entered values to the active cut item."""
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data.update({
+            'units': self.cuts_dock.get_units(),
+            'bin_size': self.cuts_dock.get_bin_size(),
+            'step_size': self.cuts_dock.get_step_size(),
+        })
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+
+    def _update_endpoint_fields(self) -> None:
+        """Reflect the active cut's endpoints in the HKL entry fields."""
+        if self.cuts_dock.get_units() != "hkl":
+            return
+        geom = self.vm.get_slice_geometry()
+        if geom is None or self.current_cut_coords is None:
+            return
+        x1, y1, x2, y2 = self.current_cut_coords
+        self.cuts_dock.set_endpoint_fields(
+            geom.pixel_to_hkl(x1, y1),
+            geom.pixel_to_hkl(x2, y2),
+        )
+
+    def _on_apply_hkl_endpoints(self) -> None:
+        """Move the active cut's markers to the HKL coordinates in the entry fields."""
+        if self.active_cut_index < 0 or len(self.cut_markers) != 2:
+            self.status_label.setText("Create or select a cut before setting HKL endpoints.")
+            return
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return
+        start_hkl, end_hkl = self.cuts_dock.get_endpoint_fields()
+        xs, ys, oop_s = geom.hkl_to_pixel(start_hkl)
+        xe, ye, oop_e = geom.hkl_to_pixel(end_hkl)
+
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            self.cut_markers[0].set_data_pos(xs, ys)
+            self.cut_markers[1].set_data_pos(xe, ye)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+        self._on_marker_moved(None)
+
+        worst = max(oop_s, oop_e)
+        if worst > 1e-3:
+            self.status_label.setText(
+                f"Endpoints set from HKL (up to {worst:.3g} 1/Å off-plane; snapped into the slice)."
+            )
+        else:
+            self.status_label.setText("Endpoints set from HKL.")
+
     def _compute_and_display_cut(self) -> None:
         """Compute the cut profile and update the display."""
         if self.current_cut_coords is None:
             return
         
         x1, y1, x2, y2 = self.current_cut_coords
-        bin_size = self.cuts_dock.get_bin_size()
-        step_size = self.cuts_dock.get_step_size()
-        
+        # bin/step are entered in the active unit mode (pixels or r.l.u.); the
+        # integration core is pixel-native, so convert once here.
+        bin_size, step_size = self._entered_bin_step_pixels(x1, y1, x2, y2)
+
         # Compute cut using ViewModel
         bin_numbers, intensities = self.vm.compute_cut(
             x1, y1, x2, y2, bin_size, step_size
         )
-        
-        # Update the cut plot
-        self.cut_profile_dock.update_cut_plot(bin_numbers, intensities)
-        
+
+        # Update the cut plot with a Smart-HKL x-axis when calibration is available,
+        # otherwise fall back to the raw bin-number axis.
+        axis = self.vm.format_cut_axis(x1, y1, x2, y2, step_size)
+        if axis is not None and len(axis["x"]) == len(intensities):
+            self.cut_profile_dock.update_cut_plot(
+                axis["x"], intensities, axis["label"], axis["title"]
+            )
+        else:
+            self.cut_profile_dock.update_cut_plot(bin_numbers, intensities)
+
         # Update visual representation of integration boxes
         self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
     
@@ -1071,8 +1266,11 @@ class ImgReaderApp(QMainWindow):
         if len(self.cut_markers) != 2:
             return
 
-        if marker is not None and (self.fix_horizontal or self.fix_vertical):
-            self._apply_axis_constraints(marker)
+        if marker is not None:
+            if self.fix_horizontal or self.fix_vertical:
+                self._apply_axis_constraints(marker)
+            elif self.fix_longitudinal or self.fix_transverse:
+                self._apply_lt_orientation(marker)
 
         x1, y1 = self.cut_markers[0].get_data_pos()
         x2, y2 = self.cut_markers[1].get_data_pos()
@@ -1083,6 +1281,7 @@ class ImgReaderApp(QMainWindow):
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
         self._update_active_cut_data(x1, y1, x2, y2)
+        self._update_endpoint_fields()
         self._rebuild_cut_overlays()
         self._style_active_cut_line()
         self._apply_active_marker_styles()
@@ -1135,13 +1334,51 @@ class ImgReaderApp(QMainWindow):
         finally:
             self._suppress_marker_callback = prev_suppress
 
-    def _enforce_axis_constraints(self) -> None:
+    def _apply_lt_orientation(self, moving_marker: DraggableMarker) -> None:
+        """Orient the cut longitudinally (radial) or transversely about its centre.
+
+        The direction is evaluated in physical reciprocal Angstrom at the current
+        segment midpoint and projected into the slice; the moving marker is rotated
+        about the anchor, preserving cut length.
+        """
+        if len(self.cut_markers) != 2 or not (self.fix_longitudinal or self.fix_transverse):
+            return
+        if moving_marker not in self.cut_markers:
+            return
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return
+
+        anchor = self.cut_markers[1] if moving_marker is self.cut_markers[0] else self.cut_markers[0]
+        ax, ay = anchor.get_data_pos()
+        mx, my = moving_marker.get_data_pos()
+        length = float(np.hypot(mx - ax, my - ay))
+        if length < 1e-6:
+            return
+
+        l_dir, t_dir, _ = geom.radial_transverse((ax + mx) / 2.0, (ay + my) / 2.0)
+        direction = l_dir if self.fix_longitudinal else t_dir
+        # Keep the moving marker on its current side of the anchor.
+        sign = (mx - ax) * direction[0] + (my - ay) * direction[1]
+        sign = 1.0 if sign >= 0 else -1.0
+        new_x = ax + sign * length * direction[0]
+        new_y = ay + sign * length * direction[1]
+
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            moving_marker.set_data_pos(new_x, new_y)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+
+    def _enforce_orientation(self) -> None:
         if len(self.cut_markers) != 2:
             return
-        if not (self.fix_horizontal or self.fix_vertical):
-            return
-        # Use the end marker as the moving point so the start point remains the anchor.
-        self._apply_axis_constraints(self.cut_markers[1])
+        # Use the end marker as the moving point so the start point stays the anchor.
+        if self.fix_horizontal or self.fix_vertical:
+            self._apply_axis_constraints(self.cut_markers[1])
+        elif self.fix_longitudinal or self.fix_transverse:
+            self._apply_lt_orientation(self.cut_markers[1])
 
     def _persist_active_cut_constraints(self) -> None:
         if self.active_cut_index < 0:
@@ -1152,23 +1389,28 @@ class ImgReaderApp(QMainWindow):
         cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
         cut_data['fix_horizontal'] = self.fix_horizontal
         cut_data['fix_vertical'] = self.fix_vertical
+        cut_data['fix_longitudinal'] = self.fix_longitudinal
+        cut_data['fix_transverse'] = self.fix_transverse
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
 
     def _reset_constraint_state(self) -> None:
         self.fix_horizontal = False
         self.fix_vertical = False
-        self.cuts_dock.set_horizontal_checked(False)
-        self.cuts_dock.set_vertical_checked(False)
+        self.fix_longitudinal = False
+        self.fix_transverse = False
+        self.cuts_dock.set_orientation_checked(None)
 
     def _apply_cut_constraint_state(self, cut_data: dict[str, Any]) -> None:
-        horizontal = bool(cut_data.get('fix_horizontal', False))
-        vertical = bool(cut_data.get('fix_vertical', False))
-        if horizontal and vertical:
-            vertical = False
-        self.fix_horizontal = horizontal
-        self.fix_vertical = vertical
-        self.cuts_dock.set_horizontal_checked(horizontal)
-        self.cuts_dock.set_vertical_checked(vertical)
+        active = None
+        for name in ("horizontal", "vertical", "longitudinal", "transverse"):
+            if bool(cut_data.get(f"fix_{name}", False)):
+                active = name
+                break
+        self.fix_horizontal = active == "horizontal"
+        self.fix_vertical = active == "vertical"
+        self.fix_longitudinal = active == "longitudinal"
+        self.fix_transverse = active == "transverse"
+        self.cuts_dock.set_orientation_checked(active)
     
     def _clear_cut_markers(self) -> None:
         """Remove all cut markers and lines from the plot."""
@@ -1327,7 +1569,18 @@ class ImgReaderApp(QMainWindow):
             return
         self.active_cut_index = index
         self._apply_cut_constraint_state(cut_data)
-        
+
+        # Restore this cut's unit mode + bin/step values into the dock.
+        units = cut_data.get('units', 'pixels')
+        if units == 'hkl' and not self.vm.has_hkl():
+            units = 'pixels'
+        self.cuts_dock.set_units(
+            units,
+            cut_data.get('bin_size', self.cuts_dock.get_bin_size()),
+            cut_data.get('step_size', self.cuts_dock.get_step_size()),
+        )
+        self.cuts_dock.set_endpoints_enabled(self.vm.has_hkl())
+
         # Clear existing markers
         self._clear_cut_markers()
         
@@ -1356,6 +1609,7 @@ class ImgReaderApp(QMainWindow):
         # Store coordinates and recompute
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
+        self._update_endpoint_fields()
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
     
