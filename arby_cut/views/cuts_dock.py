@@ -20,6 +20,7 @@ class CutsDock(QDockWidget):
     make_cut_clicked = Signal()
     delete_cut_clicked = Signal()
     auto_center_clicked = Signal()
+    split_peaks_clicked = Signal()
     cut_selected = Signal(int)  # index of selected cut
     bin_size_changed = Signal(float)
     step_size_changed = Signal(float)
@@ -73,6 +74,15 @@ class CutsDock(QDockWidget):
         self.auto_center_btn.setAutoDefault(False)
         self.auto_center_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.auto_center_btn)
+
+        self.split_peaks_btn = QPushButton("Split Peaks")
+        self.split_peaks_btn.setToolTip(
+            "Detect every peak along the selected cut and replace it with one\n"
+            "auto-centered cut per peak"
+        )
+        self.split_peaks_btn.setAutoDefault(False)
+        self.split_peaks_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        controls_layout.addWidget(self.split_peaks_btn)
 
         # Units toggle: define cut sizes in pixels or in reciprocal-lattice units.
         units_layout = QHBoxLayout()
@@ -158,6 +168,7 @@ class CutsDock(QDockWidget):
         # Connect signals
         self.make_cut_btn.clicked.connect(self._on_make_cut_clicked)
         self.auto_center_btn.clicked.connect(self.auto_center_clicked.emit)
+        self.split_peaks_btn.clicked.connect(self.split_peaks_clicked.emit)
         self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)

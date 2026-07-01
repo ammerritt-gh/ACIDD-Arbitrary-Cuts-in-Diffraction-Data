@@ -35,6 +35,21 @@ def pseudo_voigt(x, height, center, fwhm, eta):
     return height * ((1.0 - eta) * gauss + eta * lorentz)
 
 
+def pseudo_voigt_area(height, fwhm, eta) -> float:
+    """Integrated intensity (area) of a :func:`pseudo_voigt` peak.
+
+    Analytic integral of ``(1-eta)*Gaussian + eta*Lorentzian`` over all ``x``:
+    the Gaussian contributes ``height*sigma*sqrt(2*pi)`` and the Lorentzian
+    ``height*gamma*pi``, with ``sigma = fwhm*_FWHM_TO_SIGMA`` and ``gamma = fwhm/2``.
+    """
+    height = float(height)
+    fwhm = float(fwhm)
+    eta = float(eta)
+    gauss_area = _FWHM_TO_SIGMA * math.sqrt(2.0 * math.pi)  # per unit height*fwhm
+    lorentz_area = math.pi / 2.0  # per unit height*fwhm (gamma = fwhm/2)
+    return height * fwhm * ((1.0 - eta) * gauss_area + eta * lorentz_area)
+
+
 @dataclass
 class PeakFit:
     """Result of a peak fit. Positions/widths are in the ``x`` units passed in."""
@@ -147,3 +162,89 @@ def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
     if not (math.isfinite(center) and fwhm > 0 and math.isfinite(height)):
         return guess
     return PeakFit(center, height, fwhm, eta, bg, True, "pseudo_voigt")
+
+
+def _robust_noise(y: np.ndarray) -> float:
+    """MAD-based noise estimate (robust to the peaks themselves)."""
+    med = float(np.median(y))
+    return 1.4826 * float(np.median(np.abs(y - med)))
+
+
+def find_profile_peaks(
+    x,
+    y,
+    *,
+    min_prominence_frac: float = 0.1,
+    min_separation: float | None = None,
+    max_peaks: int = 12,
+) -> list[int]:
+    """Indices of peaks along a 1-D profile ``(x, y)``, sorted by position.
+
+    A peak must rise a *prominence* of at least
+    ``max(min_prominence_frac*dynamic_range, 4*MAD_noise)`` above its surroundings,
+    and neighbouring peaks must be at least ``min_separation`` apart in ``x``
+    (defaults to ~1/50 of the span). ``scipy.signal.find_peaks`` is used when
+    available; otherwise a numpy-only local-maxima + greedy NMS fallback is used.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    x, y = x[finite], y[finite]
+    if x.size < 3:
+        return []
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+
+    dyn = float(np.max(y) - np.min(y))
+    if dyn <= 0:
+        return []
+    prominence = max(min_prominence_frac * dyn, 4.0 * _robust_noise(y))
+    if prominence <= 0:
+        prominence = 0.1 * dyn
+    span = float(x.max() - x.min())
+    if min_separation is None:
+        min_separation = span / 50.0 if span > 0 else 0.0
+
+    idx = _find_peaks_scipy(x, y, prominence, min_separation)
+    if idx is None:
+        idx = _find_peaks_numpy(x, y, prominence, min_separation)
+
+    # Keep the strongest ``max_peaks`` but return them in positional order.
+    if len(idx) > max_peaks:
+        idx = sorted(sorted(idx, key=lambda i: y[i], reverse=True)[:max_peaks])
+    return [int(i) for i in idx]
+
+
+def _find_peaks_scipy(x, y, prominence, min_separation):
+    """scipy.signal.find_peaks wrapper; returns None if scipy is unavailable."""
+    try:
+        from scipy.signal import find_peaks  # lazy: keep scipy optional
+    except Exception:
+        return None
+    # ``distance`` is in samples; convert the x-separation using the median step.
+    distance = None
+    if min_separation and x.size > 1:
+        dx = float(np.median(np.diff(x)))
+        if dx > 0:
+            distance = max(1, int(round(min_separation / dx)))
+    # Gate on both prominence and an absolute height floor so pure noise (which
+    # can still show prominent-looking excursions) does not register as peaks.
+    floor = float(np.median(y)) + prominence
+    peaks, _ = find_peaks(y, prominence=prominence, height=floor, distance=distance)
+    return list(peaks)
+
+
+def _find_peaks_numpy(x, y, prominence, min_separation):
+    """numpy-only fallback: strict local maxima above a floor, greedy NMS by height."""
+    floor = float(np.median(y)) + prominence
+    cand = [
+        i
+        for i in range(1, len(y) - 1)
+        if y[i] > y[i - 1] and y[i] >= y[i + 1] and y[i] >= floor
+    ]
+    cand.sort(key=lambda i: y[i], reverse=True)
+    kept: list[int] = []
+    for i in cand:
+        if all(abs(x[i] - x[j]) > min_separation for j in kept):
+            kept.append(i)
+    return sorted(kept)

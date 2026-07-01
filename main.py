@@ -23,7 +23,11 @@ from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
 from arby_cut.session import Session, load_session, save_session
 from arby_cut.cut_template import capture_template, apply_template
-from arby_cut.peak_fit import fit_pseudo_voigt
+from arby_cut.peak_fit import (
+    fit_pseudo_voigt,
+    find_profile_peaks,
+    pseudo_voigt_area,
+)
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
@@ -62,6 +66,9 @@ class ImgReaderApp(QMainWindow):
     # (in FWHM); 3.0 -> ~6x FWHM total (peak core + background shoulders).
     AUTO_CENTER_HALF_FWHM = 3.0
     AUTO_CENTER_MIN_POINTS = 6
+    # Autocut click-mode: initial probe half-length (pixels) of the X/Y cuts placed
+    # through a click before they are fit and trimmed to ~6x FWHM.
+    AUTOCUT_PROBE_HALF_LEN = 25.0
 
     # UI elements populated by dock factory helpers
     image_view: Any
@@ -190,6 +197,7 @@ class ImgReaderApp(QMainWindow):
         """Connect signals from the cuts dock."""
         self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
         self.cuts_dock.auto_center_clicked.connect(self._on_auto_center_clicked)
+        self.cuts_dock.split_peaks_clicked.connect(self._on_split_peaks_clicked)
         self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
@@ -1509,58 +1517,63 @@ class ImgReaderApp(QMainWindow):
     # ------------------------------------------------------------------
     # Auto-centerer
     # ------------------------------------------------------------------
-    def _sample_active_profile(self, step_px: float):
-        """Return ``(t, intensities, ux, uy, line_len)`` for the active cut.
+    def _sample_profile(self, x1, y1, x2, y2, bin_px, step_px):
+        """Return ``(t, intensities, ux, uy, line_len)`` for an arbitrary cut.
 
         ``t`` is distance-along-line (pixels) at each profile sample; ``(ux, uy)``
-        is the cut's unit direction. Returns ``None`` if no valid cut is active.
+        is the cut's unit direction. Returns ``None`` if the endpoints are
+        degenerate or the profile is empty. State-free — used by both the active
+        auto-center path and the multi-peak/autocut tools.
         """
-        if self.current_cut_coords is None:
-            return None
-        x1, y1, x2, y2 = self.current_cut_coords
         dx, dy = x2 - x1, y2 - y1
         line_len = float(np.hypot(dx, dy))
         if line_len < 1e-6:
             return None
         ux, uy = dx / line_len, dy / line_len
-        bin_px, _ = self._entered_bin_step_pixels(x1, y1, x2, y2)
         bin_numbers, intensities = self.vm.compute_cut(x1, y1, x2, y2, bin_px, step_px)
         if len(bin_numbers) == 0:
             return None
         t = (np.asarray(bin_numbers, dtype=float) + 0.5) * step_px
         return t, np.asarray(intensities, dtype=float), ux, uy, line_len
 
-    def _on_auto_center_clicked(self) -> None:
-        """Fit the peak under the active cut and recenter/trim the cut onto it."""
-        if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
-            self.status_label.setText("Select or create a cut over a peak before auto-centering.")
-            return
-
+    def _sample_active_profile(self, step_px: float):
+        """Sample the active cut's profile (thin wrapper over ``_sample_profile``)."""
+        if self.current_cut_coords is None:
+            return None
         x1, y1, x2, y2 = self.current_cut_coords
-        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        bin_px, _ = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        return self._sample_profile(x1, y1, x2, y2, bin_px, step_px)
+
+    def _autocenter_endpoints(self, x1, y1, x2, y2, bin_px, step_px):
+        """Fit the peak under a cut and return recentered/trimmed endpoints + fit.
+
+        Returns ``(new_coords, PeakFit)`` where ``new_coords`` is
+        ``(nx1, ny1, nx2, ny2)`` centered on the fitted peak and trimmed to
+        ~6x FWHM (clamped to image bounds), or ``None`` when no peak stands out
+        (degenerate, too few points, poor fit, or flat/noise region). No UI or
+        active-cut state is touched, so the caller decides how to apply it.
+        """
         line_len = float(np.hypot(x2 - x1, y2 - y1))
+        if line_len < 1e-6:
+            return None
         # Fit on a fine, fit-only sampling so even coarse cuts have enough points.
         step_fit = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
-        sample = self._sample_active_profile(step_fit)
+        sample = self._sample_profile(x1, y1, x2, y2, bin_px, step_fit)
         if sample is None:
-            self.status_label.setText("Auto-center: could not sample the cut profile.")
-            return
+            return None
         t, intensities, ux, uy, line_len = sample
         if t.size < self.AUTO_CENTER_MIN_POINTS:
-            self.status_label.setText("Auto-center: cut too short to fit a peak.")
-            return
+            return None
 
         fit = fit_pseudo_voigt(t, intensities)
         if not fit.ok or not (0.0 <= fit.center <= line_len) or fit.fwhm <= 0:
-            self.status_label.setText("Auto-center: no clear peak found; cut unchanged.")
-            return
+            return None
         # Reject flat/noise regions: the peak must stand clear of the profile noise.
         dyn = float(np.max(intensities) - np.min(intensities))
         med = float(np.median(intensities))
         noise = 1.4826 * float(np.median(np.abs(intensities - med)))
         if fit.height <= 0 or dyn <= 0 or fit.height < 0.1 * dyn or (noise > 0 and fit.height < 4.0 * noise):
-            self.status_label.setText("Auto-center: no peak stands out here; cut unchanged.")
-            return
+            return None
 
         # Recenter on the fitted peak and trim to ~2*half*FWHM total.
         cx = x1 + fit.center * ux
@@ -1573,6 +1586,21 @@ class ImgReaderApp(QMainWindow):
 
         nx1, ny1 = _clamp(cx - half * ux, cy - half * uy)
         nx2, ny2 = _clamp(cx + half * ux, cy + half * uy)
+        return (nx1, ny1, nx2, ny2), fit
+
+    def _on_auto_center_clicked(self) -> None:
+        """Fit the peak under the active cut and recenter/trim the cut onto it."""
+        if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
+            self.status_label.setText("Select or create a cut over a peak before auto-centering.")
+            return
+
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
+        if result is None:
+            self.status_label.setText("Auto-center: no peak stands out here; cut unchanged.")
+            return
+        (nx1, ny1, nx2, ny2), fit = result
 
         prev_suppress = self._suppress_marker_callback
         self._suppress_marker_callback = True
@@ -1583,7 +1611,9 @@ class ImgReaderApp(QMainWindow):
             self._suppress_marker_callback = prev_suppress
         self._on_marker_moved(None)
 
+        self._store_cut_fit(self.active_cut_index, (nx1, ny1, nx2, ny2), fit)
         self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
+        self._refresh_peak_report()
 
     def _display_active_cut_fit(self, note_estimate: bool = False) -> None:
         """Re-fit the (now-centered) active cut and overlay the fit on the profile.
@@ -1617,7 +1647,7 @@ class ImgReaderApp(QMainWindow):
             fit_x = np.interp(t_dense, t, display_x)
         self.cut_profile_dock.update_cut_plot(display_x, intensities, x_label, title, fit_x=fit_x, fit_y=fit_y)
 
-        # Report the peak center (HKL when calibrated) + height.
+        # Report the peak center (HKL when calibrated) + integrated intensity.
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         geom = self.vm.get_slice_geometry()
         if geom is not None:
@@ -1625,10 +1655,184 @@ class ImgReaderApp(QMainWindow):
             where = f"HKL=({h:.4f}, {k:.4f}, {l:.4f})"
         else:
             where = f"pixel=({cx:.1f}, {cy:.1f})"
+        integrated = pseudo_voigt_area(fit.height, fit.fwhm, fit.eta)
         suffix = " [estimate — scipy unavailable/weak peak]" if note_estimate else ""
         self.status_label.setText(
-            f"Auto-centered on peak: {where}, height={fit.height:.3g}, FWHM={fit.fwhm:.3g}px{suffix}"
+            f"Auto-centered on peak: {where}, integrated={integrated:.3g}, "
+            f"height={fit.height:.3g}, FWHM={fit.fwhm:.3g}px{suffix}"
         )
+
+    # ------------------------------------------------------------------
+    # Peak fit storage + report
+    # ------------------------------------------------------------------
+    def _store_cut_fit(self, index: int, coords, fit) -> None:
+        """Attach a fit summary to the cut at ``index`` (persists via the session).
+
+        The summary is written into the cut's data dict under ``'fit'`` so it
+        round-trips through the session and feeds the peak report.
+        """
+        if index < 0 or index >= self.cuts_dock.cuts_list.count():
+            return
+        item = self.cuts_dock.cuts_list.item(index)
+        if item is None:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(data, dict):
+            return
+        x1, y1, x2, y2 = coords
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        geom = self.vm.get_slice_geometry()
+        center_hkl = None
+        if geom is not None:
+            h, k, l = geom.pixel_to_hkl(cx, cy)
+            center_hkl = [float(h), float(k), float(l)]
+        data['fit'] = {
+            'center_px': [float(cx), float(cy)],
+            'center_hkl': center_hkl,
+            'integrated': float(pseudo_voigt_area(fit.height, fit.fwhm, fit.eta)),
+            'height': float(fit.height),
+            'fwhm': float(fit.fwhm),
+            'eta': float(fit.eta),
+            'background': float(fit.background),
+            'method': fit.method,
+        }
+        item.setData(Qt.ItemDataRole.UserRole, data)
+        self._schedule_session_save()
+
+    def _peak_report_row(self, index: int, name: str, fit: dict | None) -> dict:
+        """Build one display row (all strings) for the peak-report table."""
+        if not isinstance(fit, dict):
+            return {
+                'num': str(index + 1), 'name': name, 'center': '—',
+                'integrated': '—', 'height': '—', 'fwhm': '—',
+                'eta': '—', 'method': '—',
+            }
+        hkl = fit.get('center_hkl')
+        if hkl is not None:
+            center = f"({hkl[0]:.4f}, {hkl[1]:.4f}, {hkl[2]:.4f})"
+        else:
+            px = fit.get('center_px') or (float('nan'), float('nan'))
+            center = f"px ({px[0]:.1f}, {px[1]:.1f})"
+        return {
+            'num': str(index + 1),
+            'name': name,
+            'center': center,
+            'integrated': f"{fit.get('integrated', float('nan')):.4g}",
+            'height': f"{fit.get('height', float('nan')):.4g}",
+            'fwhm': f"{fit.get('fwhm', float('nan')):.4g}",
+            'eta': f"{fit.get('eta', float('nan')):.3f}",
+            'method': str(fit.get('method', '')),
+        }
+
+    def _refresh_peak_report(self) -> None:
+        """Rebuild the peak-report table from each cut's stored fit, if the dock exists."""
+        dock = getattr(self, 'peak_report_dock', None)
+        if dock is None:
+            return
+        rows = []
+        for idx in range(self.cuts_dock.cuts_list.count()):
+            item = self.cuts_dock.cuts_list.item(idx)
+            if item is None:
+                continue
+            data = item.data(Qt.ItemDataRole.UserRole)
+            fit = data.get('fit') if isinstance(data, dict) else None
+            rows.append(self._peak_report_row(idx, item.text(), fit))
+        dock.update_rows(rows)
+
+    # ------------------------------------------------------------------
+    # Programmatic cut creation (multi-peak split / autocut)
+    # ------------------------------------------------------------------
+    def _current_cut_template(self) -> dict:
+        """Default cut parameters (bin/step/units/locks) from the current UI state."""
+        return {
+            'bin_size': self.cuts_dock.get_bin_size(),
+            'step_size': self.cuts_dock.get_step_size(),
+            'units': self.cuts_dock.get_units(),
+            'fix_horizontal': self.fix_horizontal,
+            'fix_vertical': self.fix_vertical,
+            'fix_longitudinal': self.fix_longitudinal,
+            'fix_transverse': self.fix_transverse,
+        }
+
+    def _add_fitted_cut(self, coords, template: dict, fit, name: str | None = None) -> int:
+        """Add a new cut at ``coords`` inheriting ``template``'s params, with a stored fit.
+
+        Returns the new cut's row index. Adding the cut selects it (via the list's
+        ``currentRowChanged``), which builds its markers and profile through the
+        normal selection path; the fit summary is attached afterwards.
+        """
+        x1, y1, x2, y2 = coords
+        new_index = self.cuts_dock.cuts_list.count()
+        color = self._cut_color_for_index(new_index)
+        cut_data = {
+            'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+            'bin_size': template.get('bin_size', self.cuts_dock.get_bin_size()),
+            'step_size': template.get('step_size', self.cuts_dock.get_step_size()),
+            'units': template.get('units', self.cuts_dock.get_units()),
+            'color': color.name(),
+            'fix_horizontal': template.get('fix_horizontal', False),
+            'fix_vertical': template.get('fix_vertical', False),
+            'fix_longitudinal': template.get('fix_longitudinal', False),
+            'fix_transverse': template.get('fix_transverse', False),
+        }
+        self.cuts_dock.add_cut_to_list(name or f"Cut {new_index + 1}", cut_data)
+        self.cuts_dock.set_cut_color(new_index, color)
+        self._store_cut_fit(new_index, coords, fit)
+        return new_index
+
+    def _on_split_peaks_clicked(self) -> None:
+        """Split the active cut into one auto-centered cut per detected peak."""
+        if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
+            self.status_label.setText("Select or create a cut across the peaks before splitting.")
+            return
+        source_index = self.active_cut_index
+        source_item = self.cuts_dock.cuts_list.item(source_index)
+        source_data = dict(source_item.data(Qt.ItemDataRole.UserRole)) if source_item else self._current_cut_template()
+
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        line_len = float(np.hypot(x2 - x1, y2 - y1))
+        step_fit = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
+        sample = self._sample_profile(x1, y1, x2, y2, bin_px, step_fit)
+        if sample is None:
+            self.status_label.setText("Split: could not sample the cut profile.")
+            return
+        t, intensities, ux, uy, line_len = sample
+        peak_idx = find_profile_peaks(t, intensities)
+        if len(peak_idx) < 2:
+            self.status_label.setText("Split: fewer than two peaks found; try Auto-center instead.")
+            return
+
+        # Isolate each peak in a window bounded by the midpoints to its neighbours,
+        # then auto-center/trim within that window so neighbours don't contaminate it.
+        peak_t = [float(t[i]) for i in peak_idx]
+        results = []
+        for k, tc in enumerate(peak_t):
+            left = 0.0 if k == 0 else 0.5 * (peak_t[k - 1] + tc)
+            right = line_len if k == len(peak_t) - 1 else 0.5 * (tc + peak_t[k + 1])
+            wx1, wy1 = x1 + left * ux, y1 + left * uy
+            wx2, wy2 = x1 + right * ux, y1 + right * uy
+            res = self._autocenter_endpoints(wx1, wy1, wx2, wy2, bin_px, step_px)
+            if res is not None:
+                results.append(res)
+        if len(results) < 2:
+            self.status_label.setText("Split: could not isolate multiple peaks; cut unchanged.")
+            return
+
+        # Replace the source cut with one cut per isolated peak.
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.active_cut_index = -1
+        self.cuts_dock.cuts_list.takeItem(source_index)
+
+        first_new = self.cuts_dock.cuts_list.count()
+        for coords, fit in results:
+            self._add_fitted_cut(coords, source_data, fit)
+        self.cuts_dock.cuts_list.setCurrentRow(first_new)
+        self._rebuild_cut_overlays()
+        self._refresh_peak_report()
+        self._schedule_session_save()
+        self.status_label.setText(f"Split into {len(results)} cuts, one per peak.")
 
     def _update_cut_boxes_visualization(
         self,
