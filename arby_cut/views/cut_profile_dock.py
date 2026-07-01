@@ -27,6 +27,9 @@ class CutProfileDock(QDockWidget):
         self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
         self.cut_plot.setLabel('left', 'Intensity')
         self.cut_plot.setLabel('bottom', 'Bin Number')
+        # r.l.u. x-values are small; disable pyqtgraph's auto SI prefix so the
+        # axis shows plain numbers (e.g. 0.02) instead of a "x0.001" multiplier.
+        self.cut_plot.getAxis('bottom').enableAutoSIPrefix(False)
         self.cut_plot.showGrid(x=True, y=True, alpha=0.3)
         self.cut_plot.setMinimumHeight(200)
         layout.addWidget(self.cut_plot)

@@ -1042,9 +1042,11 @@ class ImgReaderApp(QMainWindow):
         if not hasattr(self, "image_view"):
             return
         view = self.image_view.getView()
-        has_active_cut = self.active_cut_index >= 0
-        view.setMouseEnabled(x=not has_active_cut, y=not has_active_cut)
-        self._set_cut_line_enabled(has_active_cut)
+        # Keep pan/zoom always available. Marker/line drags are consumed by the
+        # graphics items themselves, so the ViewBox never pans mid-edit; disabling
+        # it here would only kill the pan/zoom the user expects.
+        view.setMouseEnabled(x=True, y=True)
+        self._set_cut_line_enabled(self.active_cut_index >= 0)
 
     def _update_preview_line(self, mouse_point: QPointF | None) -> None:
         """Update or hide the preview line while placing the second marker."""
