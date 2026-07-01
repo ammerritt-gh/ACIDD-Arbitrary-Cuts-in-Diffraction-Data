@@ -23,6 +23,7 @@ from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
 from arby_cut.session import Session, load_session, save_session
 from arby_cut.cut_template import capture_template, apply_template
+from arby_cut.peak_fit import fit_pseudo_voigt
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
@@ -56,6 +57,11 @@ class ImgReaderApp(QMainWindow):
     MAX_DISPLAY_WIDTH = 900
     MAX_DISPLAY_HEIGHT = 700
     INTENSITY_MAX_VALUE = 10.0
+
+    # Auto-center: recenter a cut on the fitted peak and trim to this half-width
+    # (in FWHM); 3.0 -> ~6x FWHM total (peak core + background shoulders).
+    AUTO_CENTER_HALF_FWHM = 3.0
+    AUTO_CENTER_MIN_POINTS = 6
 
     # UI elements populated by dock factory helpers
     image_view: Any
@@ -183,6 +189,7 @@ class ImgReaderApp(QMainWindow):
     def _connect_cuts_signals(self) -> None:
         """Connect signals from the cuts dock."""
         self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
+        self.cuts_dock.auto_center_clicked.connect(self._on_auto_center_clicked)
         self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
@@ -1498,7 +1505,131 @@ class ImgReaderApp(QMainWindow):
 
         # Update visual representation of integration boxes
         self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
-    
+
+    # ------------------------------------------------------------------
+    # Auto-centerer
+    # ------------------------------------------------------------------
+    def _sample_active_profile(self, step_px: float):
+        """Return ``(t, intensities, ux, uy, line_len)`` for the active cut.
+
+        ``t`` is distance-along-line (pixels) at each profile sample; ``(ux, uy)``
+        is the cut's unit direction. Returns ``None`` if no valid cut is active.
+        """
+        if self.current_cut_coords is None:
+            return None
+        x1, y1, x2, y2 = self.current_cut_coords
+        dx, dy = x2 - x1, y2 - y1
+        line_len = float(np.hypot(dx, dy))
+        if line_len < 1e-6:
+            return None
+        ux, uy = dx / line_len, dy / line_len
+        bin_px, _ = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        bin_numbers, intensities = self.vm.compute_cut(x1, y1, x2, y2, bin_px, step_px)
+        if len(bin_numbers) == 0:
+            return None
+        t = (np.asarray(bin_numbers, dtype=float) + 0.5) * step_px
+        return t, np.asarray(intensities, dtype=float), ux, uy, line_len
+
+    def _on_auto_center_clicked(self) -> None:
+        """Fit the peak under the active cut and recenter/trim the cut onto it."""
+        if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
+            self.status_label.setText("Select or create a cut over a peak before auto-centering.")
+            return
+
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        line_len = float(np.hypot(x2 - x1, y2 - y1))
+        # Fit on a fine, fit-only sampling so even coarse cuts have enough points.
+        step_fit = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
+        sample = self._sample_active_profile(step_fit)
+        if sample is None:
+            self.status_label.setText("Auto-center: could not sample the cut profile.")
+            return
+        t, intensities, ux, uy, line_len = sample
+        if t.size < self.AUTO_CENTER_MIN_POINTS:
+            self.status_label.setText("Auto-center: cut too short to fit a peak.")
+            return
+
+        fit = fit_pseudo_voigt(t, intensities)
+        if not fit.ok or not (0.0 <= fit.center <= line_len) or fit.fwhm <= 0:
+            self.status_label.setText("Auto-center: no clear peak found; cut unchanged.")
+            return
+        # Reject flat/noise regions: the peak must stand clear of the profile noise.
+        dyn = float(np.max(intensities) - np.min(intensities))
+        med = float(np.median(intensities))
+        noise = 1.4826 * float(np.median(np.abs(intensities - med)))
+        if fit.height <= 0 or dyn <= 0 or fit.height < 0.1 * dyn or (noise > 0 and fit.height < 4.0 * noise):
+            self.status_label.setText("Auto-center: no peak stands out here; cut unchanged.")
+            return
+
+        # Recenter on the fitted peak and trim to ~2*half*FWHM total.
+        cx = x1 + fit.center * ux
+        cy = y1 + fit.center * uy
+        half = min(max(self.AUTO_CENTER_HALF_FWHM * fit.fwhm, 2.0 * step_px), line_len / 2.0)
+        width, height = self.vm.image_size
+
+        def _clamp(x, y):
+            return (min(max(x, 0.0), width - 1.0), min(max(y, 0.0), height - 1.0))
+
+        nx1, ny1 = _clamp(cx - half * ux, cy - half * uy)
+        nx2, ny2 = _clamp(cx + half * ux, cy + half * uy)
+
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            self.cut_markers[0].set_data_pos(nx1, ny1)
+            self.cut_markers[1].set_data_pos(nx2, ny2)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+        self._on_marker_moved(None)
+
+        self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
+
+    def _display_active_cut_fit(self, note_estimate: bool = False) -> None:
+        """Re-fit the (now-centered) active cut and overlay the fit on the profile.
+
+        The fit is done on the same profile that is drawn (the cut's own step) so the
+        overlay matches the data in both width and amplitude — integrated intensity
+        scales with the step, so a differently-sampled fit would not line up.
+        """
+        if self.current_cut_coords is None:
+            return
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        sample = self._sample_active_profile(step_px)
+        if sample is None:
+            return
+        t, intensities, _, _, _ = sample
+        fit = fit_pseudo_voigt(t, intensities)
+
+        # Overlay the fitted model, mapped onto whatever x-axis the profile uses.
+        axis = self.vm.format_cut_axis(x1, y1, x2, y2, step_px)
+        if axis is not None and len(axis["x"]) == len(intensities):
+            display_x, x_label, title = np.asarray(axis["x"], dtype=float), axis["label"], axis["title"]
+        else:
+            display_x = np.arange(len(intensities), dtype=float)
+            x_label, title = "Bin Number", "Integrated Intensity"
+
+        fit_x = fit_y = None
+        if fit.ok and t.size >= 2:
+            t_dense = np.linspace(float(t.min()), float(t.max()), 240)
+            fit_y = fit.curve(t_dense)
+            fit_x = np.interp(t_dense, t, display_x)
+        self.cut_profile_dock.update_cut_plot(display_x, intensities, x_label, title, fit_x=fit_x, fit_y=fit_y)
+
+        # Report the peak center (HKL when calibrated) + height.
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        geom = self.vm.get_slice_geometry()
+        if geom is not None:
+            h, k, l = geom.pixel_to_hkl(cx, cy)
+            where = f"HKL=({h:.4f}, {k:.4f}, {l:.4f})"
+        else:
+            where = f"pixel=({cx:.1f}, {cy:.1f})"
+        suffix = " [estimate — scipy unavailable/weak peak]" if note_estimate else ""
+        self.status_label.setText(
+            f"Auto-centered on peak: {where}, height={fit.height:.3g}, FWHM={fit.fwhm:.3g}px{suffix}"
+        )
+
     def _update_cut_boxes_visualization(
         self,
         x1: float,

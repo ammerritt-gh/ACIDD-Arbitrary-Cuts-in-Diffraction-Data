@@ -19,6 +19,7 @@ class CutsDock(QDockWidget):
     # Signals
     make_cut_clicked = Signal()
     delete_cut_clicked = Signal()
+    auto_center_clicked = Signal()
     cut_selected = Signal(int)  # index of selected cut
     bin_size_changed = Signal(float)
     step_size_changed = Signal(float)
@@ -67,6 +68,12 @@ class CutsDock(QDockWidget):
         self.make_cut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.make_cut_btn)
 
+        self.auto_center_btn = QPushButton("Auto-center")
+        self.auto_center_btn.setToolTip("Fit the peak under the selected cut and center/trim the cut on it")
+        self.auto_center_btn.setAutoDefault(False)
+        self.auto_center_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        controls_layout.addWidget(self.auto_center_btn)
+
         # Units toggle: define cut sizes in pixels or in reciprocal-lattice units.
         units_layout = QHBoxLayout()
         units_layout.addWidget(QLabel("Units:"))
@@ -93,7 +100,7 @@ class CutsDock(QDockWidget):
         bin_layout.addWidget(QLabel("Bin size:"))
         self.bin_size_spin = QDoubleSpinBox()
         self.bin_size_spin.setRange(0.1, 1000.0)
-        self.bin_size_spin.setValue(2.0)
+        self.bin_size_spin.setValue(1.0)
         self.bin_size_spin.setSingleStep(0.1)
         self.bin_size_spin.setDecimals(2)
         self.bin_size_spin.setSuffix(" px")
@@ -110,7 +117,7 @@ class CutsDock(QDockWidget):
         step_layout.addWidget(QLabel("Step size:"))
         self.step_size_spin = QDoubleSpinBox()
         self.step_size_spin.setRange(0.1, 1000.0)
-        self.step_size_spin.setValue(5.0)
+        self.step_size_spin.setValue(1.0)
         self.step_size_spin.setSingleStep(0.1)
         self.step_size_spin.setDecimals(2)
         self.step_size_spin.setSuffix(" px")
@@ -150,6 +157,7 @@ class CutsDock(QDockWidget):
 
         # Connect signals
         self.make_cut_btn.clicked.connect(self._on_make_cut_clicked)
+        self.auto_center_btn.clicked.connect(self.auto_center_clicked.emit)
         self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)

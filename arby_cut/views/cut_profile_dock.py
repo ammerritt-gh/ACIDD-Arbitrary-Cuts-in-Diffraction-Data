@@ -35,7 +35,8 @@ class CutProfileDock(QDockWidget):
         layout.addWidget(self.cut_plot)
         self.setWidget(container)
 
-    def update_cut_plot(self, x_values, intensities, x_label="Bin Number", title="Integrated Intensity"):
+    def update_cut_plot(self, x_values, intensities, x_label="Bin Number", title="Integrated Intensity",
+                        fit_x=None, fit_y=None):
         self.cut_plot.clear()
         self.cut_plot.setLabel('bottom', x_label)
         self.cut_plot.setTitle(title)
@@ -46,6 +47,9 @@ class CutProfileDock(QDockWidget):
         ):
             return
         self.cut_plot.plot(x_values, intensities, pen='r', symbol='o', symbolSize=5)
+        # Optional fitted-curve overlay (e.g. from the auto-centerer).
+        if fit_x is not None and fit_y is not None and len(fit_x) > 0:
+            self.cut_plot.plot(fit_x, fit_y, pen=pg.mkPen('c', width=2))
 
     def clear_plot(self):
         self.cut_plot.clear()

@@ -1,0 +1,149 @@
+"""Lightweight 1-D peak fitting for cut profiles.
+
+A pseudo-Voigt (linear blend of a Gaussian and a Lorentzian sharing a common
+FWHM) plus a constant background is fit to an intensity profile to recover the
+peak's center and width. ``scipy.optimize.curve_fit`` is used when available;
+if scipy is missing or the fit fails to converge, a numpy-only estimate
+(centroid + half-max crossings) is returned instead so the caller always gets a
+usable center/width.
+
+Pure numpy/scipy (no Qt) so it is unit-testable in isolation.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+_FWHM_TO_SIGMA = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+
+
+def pseudo_voigt(x, height, center, fwhm, eta):
+    """Pseudo-Voigt peak: ``(1-eta)*Gaussian + eta*Lorentzian``.
+
+    Both components peak at ``height`` at ``center`` and share ``fwhm``.
+    ``eta`` in [0, 1] blends Gaussian (0) to Lorentzian (1).
+    """
+    x = np.asarray(x, dtype=float)
+    fwhm = max(float(fwhm), 1e-12)
+    sigma = fwhm * _FWHM_TO_SIGMA
+    gamma = fwhm / 2.0
+    gauss = np.exp(-0.5 * ((x - center) / sigma) ** 2)
+    lorentz = gamma * gamma / ((x - center) ** 2 + gamma * gamma)
+    return height * ((1.0 - eta) * gauss + eta * lorentz)
+
+
+@dataclass
+class PeakFit:
+    """Result of a peak fit. Positions/widths are in the ``x`` units passed in."""
+
+    center: float
+    height: float
+    fwhm: float
+    eta: float
+    background: float
+    ok: bool
+    method: str  # 'pseudo_voigt' (converged fit) or 'estimate' (numpy fallback)
+
+    def curve(self, xq) -> np.ndarray:
+        """Evaluate the fitted model (peak + background) at ``xq``."""
+        return pseudo_voigt(xq, self.height, self.center, self.fwhm, self.eta) + self.background
+
+
+def _estimate_fwhm(x: np.ndarray, y: np.ndarray, center: float, baseline: float, peak: float) -> float:
+    """Estimate FWHM by interpolating the half-max crossings on each side of the peak.
+
+    Interpolation (rather than snapping to sample positions) matters for steep,
+    coarsely-sampled peaks: the sample-position width can underestimate the true
+    width several-fold and mislead the optimiser's initial guess.
+    """
+    span = float(x.max() - x.min())
+    fallback = span / 4.0 if span > 0 else 1.0
+    amp = peak - baseline
+    if amp <= 0:
+        return fallback
+    half = baseline + amp / 2.0
+    imax = int(np.argmax(y))
+
+    # Walk left/right from the apex to the first half-max crossing and interpolate.
+    xl = float(x[0])
+    for i in range(imax, 0, -1):
+        if y[i] >= half > y[i - 1]:
+            xl = float(x[i - 1] + (half - y[i - 1]) / (y[i] - y[i - 1]) * (x[i] - x[i - 1]))
+            break
+    xr = float(x[-1])
+    for i in range(imax, len(x) - 1):
+        if y[i] >= half > y[i + 1]:
+            xr = float(x[i] + (y[i] - half) / (y[i] - y[i + 1]) * (x[i + 1] - x[i]))
+            break
+
+    width = xr - xl
+    return width if width > 0 else fallback
+
+
+def _estimate(x: np.ndarray, y: np.ndarray) -> PeakFit:
+    """numpy-only fallback: centroid-refined center + half-max-crossing width."""
+    baseline = float(np.min(y))
+    idx = int(np.argmax(y))
+    peak = float(y[idx])
+    center = float(x[idx])
+    fwhm = _estimate_fwhm(x, y, center, baseline, peak)
+    # Refine the center with a local intensity-weighted centroid within ~1 FWHM.
+    mask = np.abs(x - center) <= max(fwhm, 1e-9)
+    w = np.clip(y[mask] - baseline, 0.0, None)
+    if w.sum() > 0:
+        center = float(np.sum(x[mask] * w) / np.sum(w))
+    ok = math.isfinite(center) and fwhm > 0
+    return PeakFit(center, peak - baseline, fwhm, 0.5, baseline, ok, "estimate")
+
+
+def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
+    """Fit a pseudo-Voigt + constant background to ``(x, y)``.
+
+    Returns a :class:`PeakFit`. Falls back to a numpy estimate (``method=
+    'estimate'``) when scipy is unavailable or the optimiser fails.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    x, y = x[finite], y[finite]
+    if x.size < 3 or float(x.max() - x.min()) <= 0:
+        return PeakFit(float("nan"), 0.0, 0.0, 0.5, 0.0, False, "estimate")
+
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+    if err is not None:
+        err = np.asarray(err, dtype=float)[finite][order]
+
+    guess = _estimate(x, y)
+    try:
+        from scipy.optimize import curve_fit  # lazy: keep scipy optional
+    except Exception:
+        return guess
+
+    def model(xx, height, center, fwhm, eta, bg):
+        return pseudo_voigt(xx, height, center, fwhm, eta) + bg
+
+    span = float(x.max() - x.min())
+    p0 = [max(guess.height, 1e-9), guess.center, max(guess.fwhm, span / 100.0), 0.5, guess.background]
+    bounds = (
+        [0.0, float(x.min()), span / 1000.0, 0.0, -np.inf],
+        [np.inf, float(x.max()), span, 1.0, np.inf],
+    )
+    sigma = None
+    if err is not None and np.all(np.isfinite(err)) and np.all(err > 0):
+        sigma = err
+    try:
+        popt, _ = curve_fit(
+            model, x, y, p0=p0, bounds=bounds, sigma=sigma,
+            absolute_sigma=sigma is not None, maxfev=8000,
+        )
+    except Exception:
+        return guess
+
+    height, center, fwhm, eta, bg = (float(v) for v in popt)
+    if not (math.isfinite(center) and fwhm > 0 and math.isfinite(height)):
+        return guess
+    return PeakFit(center, height, fwhm, eta, bg, True, "pseudo_voigt")
