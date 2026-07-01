@@ -23,11 +23,18 @@ class Session:
 
     ``cuts`` maps an absolute file path to the list of that file's cut-data dicts
     (the same dicts stored in each cuts-list item's ``UserRole``).
+
+    ``templates`` maps a template name to a list of portable template-cut dicts
+    (see ``arby_cut.cut_template``); ``active_template`` is the currently selected
+    one; ``auto_apply_template`` applies it to newly loaded files with no cuts.
     """
 
     files: list[str] = field(default_factory=list)          # workspace order
     active_file: str | None = None
     cuts: dict[str, list[dict]] = field(default_factory=dict)
+    templates: dict[str, list[dict]] = field(default_factory=dict)
+    active_template: str | None = None
+    auto_apply_template: bool = False
     version: int = SESSION_VERSION
 
     def to_dict(self) -> dict:
@@ -54,6 +61,7 @@ def load_session(path: Path | None = None) -> Session:
             data = json.load(f)
         files = data.get("files") or []
         cuts = data.get("cuts") or {}
+        templates = data.get("templates") or {}
         return Session(
             files=[str(p) for p in files if isinstance(p, str)],
             active_file=data.get("active_file"),
@@ -62,6 +70,13 @@ def load_session(path: Path | None = None) -> Session:
                 for p, clist in cuts.items()
                 if isinstance(clist, list)
             },
+            templates={
+                str(name): [c for c in clist if isinstance(c, dict)]
+                for name, clist in templates.items()
+                if isinstance(clist, list)
+            },
+            active_template=data.get("active_template"),
+            auto_apply_template=bool(data.get("auto_apply_template", False)),
             version=int(data.get("version", SESSION_VERSION)),
         )
     except Exception:

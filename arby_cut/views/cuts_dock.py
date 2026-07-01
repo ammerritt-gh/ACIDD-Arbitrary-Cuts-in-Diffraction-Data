@@ -7,7 +7,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QPushButton, QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem,
-    QCheckBox, QRadioButton, QButtonGroup
+    QCheckBox, QRadioButton, QButtonGroup, QComboBox
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
@@ -29,6 +29,11 @@ class CutsDock(QDockWidget):
     show_boxes_toggled = Signal(bool)
     units_changed = Signal(str)  # "pixels" or "hkl"
     apply_hkl_endpoints = Signal()
+    save_template_clicked = Signal()
+    apply_template_clicked = Signal(str)   # template name
+    delete_template_clicked = Signal(str)  # template name
+    template_selected = Signal(str)        # template name ("" for none)
+    auto_apply_toggled = Signal(bool)
 
     def __init__(self, parent=None):
         """
@@ -136,6 +141,8 @@ class CutsDock(QDockWidget):
         list_group.setLayout(list_layout)
         layout.addWidget(list_group)
 
+        layout.addWidget(self._create_template_group())
+
         layout.addLayout(self._create_constraint_controls())
         layout.addLayout(self._create_visualization_controls())
         layout.addStretch()
@@ -158,6 +165,11 @@ class CutsDock(QDockWidget):
         self.show_boxes_check.toggled.connect(self.show_boxes_toggled.emit)
         self.units_pixels_radio.toggled.connect(self._on_units_toggled)
         self.apply_endpoints_btn.clicked.connect(self.apply_hkl_endpoints.emit)
+        self.save_template_btn.clicked.connect(self.save_template_clicked.emit)
+        self.apply_template_btn.clicked.connect(self._on_apply_template_clicked)
+        self.delete_template_btn.clicked.connect(self._on_delete_template_clicked)
+        self.template_combo.currentIndexChanged.connect(self._on_template_combo_changed)
+        self.auto_apply_check.toggled.connect(self.auto_apply_toggled.emit)
 
     def _on_make_cut_clicked(self):
         """Handle make cut button click."""
@@ -207,6 +219,82 @@ class CutsDock(QDockWidget):
         self.endpoints_group.setLayout(grid)
         self.endpoints_group.setVisible(False)
         return self.endpoints_group
+
+    def _create_template_group(self) -> QGroupBox:
+        """Group for saving the current cuts as a template and applying templates."""
+        group = QGroupBox("Cut Template")
+        vbox = QVBoxLayout()
+
+        self.template_combo = QComboBox()
+        self.template_combo.setToolTip("Saved cut templates. The selected one is used by Apply and auto-apply.")
+        vbox.addWidget(self.template_combo)
+
+        btn_row = QHBoxLayout()
+        self.save_template_btn = QPushButton("Save as template…")
+        self.save_template_btn.setToolTip("Save the current image's cuts as a reusable template")
+        self.apply_template_btn = QPushButton("Apply")
+        self.apply_template_btn.setToolTip("Replace this image's cuts with the selected template")
+        self.delete_template_btn = QPushButton("Delete")
+        self.delete_template_btn.setToolTip("Delete the selected template")
+        btn_row.addWidget(self.save_template_btn)
+        btn_row.addWidget(self.apply_template_btn)
+        btn_row.addWidget(self.delete_template_btn)
+        vbox.addLayout(btn_row)
+
+        self.auto_apply_check = QCheckBox("Auto-apply to new files")
+        self.auto_apply_check.setToolTip(
+            "When a newly loaded file has no cuts, apply the selected template to it automatically."
+        )
+        vbox.addWidget(self.auto_apply_check)
+
+        group.setLayout(vbox)
+        self._update_template_buttons_enabled()
+        return group
+
+    def _on_apply_template_clicked(self) -> None:
+        name = self.selected_template()
+        if name:
+            self.apply_template_clicked.emit(name)
+
+    def _on_delete_template_clicked(self) -> None:
+        name = self.selected_template()
+        if name:
+            self.delete_template_clicked.emit(name)
+
+    def _on_template_combo_changed(self, _index: int) -> None:
+        self._update_template_buttons_enabled()
+        self.template_selected.emit(self.selected_template() or "")
+
+    def _update_template_buttons_enabled(self) -> None:
+        has_selection = self.selected_template() is not None
+        self.apply_template_btn.setEnabled(has_selection)
+        self.delete_template_btn.setEnabled(has_selection)
+
+    def set_templates(self, names, active: str | None = None) -> None:
+        """Populate the template dropdown (signals suppressed) and select ``active``."""
+        block = self.template_combo.blockSignals(True)
+        self.template_combo.clear()
+        for name in names:
+            self.template_combo.addItem(name)
+        if active is not None:
+            idx = self.template_combo.findText(active)
+            if idx >= 0:
+                self.template_combo.setCurrentIndex(idx)
+        self.template_combo.blockSignals(block)
+        self._update_template_buttons_enabled()
+
+    def selected_template(self) -> str | None:
+        """The currently selected template name, or ``None`` if the list is empty."""
+        text = self.template_combo.currentText()
+        return text if text else None
+
+    def set_auto_apply(self, checked: bool) -> None:
+        block = self.auto_apply_check.blockSignals(True)
+        self.auto_apply_check.setChecked(checked)
+        self.auto_apply_check.blockSignals(block)
+
+    def get_auto_apply(self) -> bool:
+        return self.auto_apply_check.isChecked()
 
     def _on_units_toggled(self, _checked: bool) -> None:
         """Emit the current units whenever the toggle changes."""

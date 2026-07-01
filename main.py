@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
     QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
-    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox, QListWidgetItem
+    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox, QListWidgetItem,
+    QInputDialog
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
@@ -21,6 +22,7 @@ from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, Q
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
 from arby_cut.session import Session, load_session, save_session
+from arby_cut.cut_template import capture_template, apply_template
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
@@ -85,6 +87,10 @@ class ImgReaderApp(QMainWindow):
         # Session persistence state.
         # Cuts for files that are not currently active, keyed by absolute path.
         self._file_cuts: dict[str, list[dict]] = {}
+        # Cut templates: name -> list of portable template-cut dicts.
+        self._templates: dict[str, list[dict]] = {}
+        self._active_template: str | None = None
+        self._auto_apply_template = False
         # Debounced autosave so rapid edits (drags, spinbox spins) coalesce.
         self._session_save_timer = QTimer(self)
         self._session_save_timer.setSingleShot(True)
@@ -187,6 +193,11 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.fix_transverse_changed.connect(self._on_fix_transverse_changed)
         self.cuts_dock.units_changed.connect(self._on_units_changed)
         self.cuts_dock.apply_hkl_endpoints.connect(self._on_apply_hkl_endpoints)
+        self.cuts_dock.save_template_clicked.connect(self._on_save_template_clicked)
+        self.cuts_dock.apply_template_clicked.connect(self._on_apply_template_clicked)
+        self.cuts_dock.delete_template_clicked.connect(self._on_delete_template_clicked)
+        self.cuts_dock.template_selected.connect(self._on_template_selected)
+        self.cuts_dock.auto_apply_toggled.connect(self._on_auto_apply_toggled)
 
     def _register_shortcuts(self) -> None:
         """Register hotkeys for deselecting and selecting cuts."""
@@ -554,6 +565,7 @@ class ImgReaderApp(QMainWindow):
             return
 
         self._restore_file_cuts(path)
+        self._maybe_auto_apply_template(path)
 
         # Sync the list highlight to the active file without re-triggering handlers.
         item = self._find_workspace_item(path)
@@ -617,6 +629,9 @@ class ImgReaderApp(QMainWindow):
             files=files,
             active_file=self.current_filepath,
             cuts=cuts,
+            templates=self._templates,
+            active_template=self._active_template,
+            auto_apply_template=self._auto_apply_template,
         )
         try:
             save_session(session)
@@ -638,6 +653,13 @@ class ImgReaderApp(QMainWindow):
                 if self._normalize_path(path) in workspace_keys
             }
 
+            # Restore templates + auto-apply state into the dock.
+            self._templates = {name: list(cuts) for name, cuts in session.templates.items()}
+            self._active_template = session.active_template if session.active_template in self._templates else None
+            self._auto_apply_template = bool(session.auto_apply_template)
+            self.cuts_dock.set_templates(sorted(self._templates), self._active_template)
+            self.cuts_dock.set_auto_apply(self._auto_apply_template)
+
             active = None
             if session.active_file and os.path.exists(session.active_file) \
                     and self._normalize_path(session.active_file) in workspace_keys:
@@ -658,6 +680,93 @@ class ImgReaderApp(QMainWindow):
                         self.file_list_widget.blockSignals(block)
         finally:
             self._restoring_session = False
+
+    # ------------------------------------------------------------------
+    # Cut templates
+    # ------------------------------------------------------------------
+    def _on_save_template_clicked(self) -> None:
+        """Capture the current image's cuts as a named, reusable template."""
+        cuts = self._collect_current_cuts()
+        if not cuts:
+            self.status_label.setText("Create at least one cut before saving a template.")
+            return
+        suggested = self._active_template or f"Template {len(self._templates) + 1}"
+        name, ok = QInputDialog.getText(self, "Save cut template", "Template name:", text=suggested)
+        name = name.strip()
+        if not ok or not name:
+            return
+        geom = self.vm.get_slice_geometry()
+        self._templates[name] = capture_template(cuts, geom)
+        self._active_template = name
+        self.cuts_dock.set_templates(sorted(self._templates), name)
+        self._schedule_session_save()
+        note = "" if geom is not None else " (no HKL calibration — will only match same-grid images)"
+        self.status_label.setText(f"Saved template '{name}' with {len(cuts)} cut(s).{note}")
+
+    def _on_apply_template_clicked(self, name: str) -> None:
+        template = self._templates.get(name)
+        if template is None:
+            return
+        self._active_template = name
+        self._apply_template_to_current(template)
+
+    def _on_delete_template_clicked(self, name: str) -> None:
+        if name not in self._templates:
+            return
+        del self._templates[name]
+        if self._active_template == name:
+            self._active_template = next(iter(sorted(self._templates)), None)
+        self.cuts_dock.set_templates(sorted(self._templates), self._active_template)
+        self._schedule_session_save()
+        self.status_label.setText(f"Deleted template '{name}'.")
+
+    def _on_template_selected(self, name: str) -> None:
+        self._active_template = name or None
+        self._schedule_session_save()
+
+    def _on_auto_apply_toggled(self, enabled: bool) -> None:
+        self._auto_apply_template = bool(enabled)
+        self._schedule_session_save()
+
+    def _apply_template_to_current(self, template_cuts: list[dict]) -> None:
+        """Replace the current image's cuts with the template's, re-projected via HKL."""
+        if not self.vm.model.is_open():
+            self.status_label.setText("Load an image before applying a cut template.")
+            return
+        geom = self.vm.get_slice_geometry()
+        cut_data_list, max_oop, n_fallback = apply_template(template_cuts, geom)
+
+        self.cuts_dock.clear_cuts_list()
+        self.active_cut_index = -1
+        for idx, cut_data in enumerate(cut_data_list):
+            if not cut_data.get("color"):
+                cut_data["color"] = self._cut_color_for_index(idx).name()
+            self.cuts_dock.add_cut_to_list(f"Cut {idx + 1}", cut_data)
+        # Leave no cut active; render the applied cuts as overlays.
+        self._clear_active_cut_selection()
+        self._store_current_file_cuts()
+        self._schedule_session_save()
+
+        msg = f"Applied template: {len(cut_data_list)} cut(s)."
+        notes = []
+        if n_fallback:
+            notes.append(f"{n_fallback} placed by pixel copy (no HKL match)")
+        if max_oop > 1e-3:
+            notes.append(f"up to {max_oop:.3g} 1/Å off-plane; snapped into the slice")
+        if notes:
+            msg += " " + "; ".join(notes) + "."
+        self.status_label.setText(msg)
+
+    def _maybe_auto_apply_template(self, path: str) -> None:
+        """Auto-apply the selected template to a freshly loaded file that has no cuts."""
+        if not self._auto_apply_template or not self._active_template:
+            return
+        template = self._templates.get(self._active_template)
+        if not template:
+            return
+        if self._file_cuts.get(path) or self.cuts_dock.cuts_list.count() > 0:
+            return  # never clobber existing cuts / avoid duplicates on re-open
+        self._apply_template_to_current(template)
 
     def _update_slice_info_bar(self) -> None:
         """Refresh the reciprocal-space info bar above the image."""
