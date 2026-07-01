@@ -114,6 +114,7 @@ class ImgReaderApp(QMainWindow):
 
         # Cut state
         self.cut_mode_active = False
+        self.autocut_mode_active = False  # click-to-drop perpendicular X/Y cuts
         self.cut_markers: list[DraggableMarker] = []  # List of active marker items
         self.cut_line: DraggableCutLine | None = None  # Line connecting the markers
         self.current_cut_coords = None  # (x1, y1, x2, y2) in view coordinates
@@ -198,6 +199,7 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
         self.cuts_dock.auto_center_clicked.connect(self._on_auto_center_clicked)
         self.cuts_dock.split_peaks_clicked.connect(self._on_split_peaks_clicked)
+        self.cuts_dock.autocut_mode_toggled.connect(self._on_autocut_mode_toggled)
         self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
@@ -1255,8 +1257,12 @@ class ImgReaderApp(QMainWindow):
         
         # Toggle cut mode
         self.cut_mode_active = not self.cut_mode_active
-        
+
         if self.cut_mode_active:
+            # Placing a cut and autocut-on-click are mutually exclusive.
+            if self.autocut_mode_active:
+                self.autocut_mode_active = False
+                self.cuts_dock.set_autocut_mode(False)
             # Clear previous markers
             self._clear_cut_markers()
             self._remove_preview_line()
@@ -1275,21 +1281,25 @@ class ImgReaderApp(QMainWindow):
             self._set_crosshair_visible(False)
     
     def _on_plot_clicked_for_cut(self, event) -> None:
-        """Handle plot clicks when in cut mode."""
-        if not self.cut_mode_active:
+        """Handle plot clicks when in cut mode or autocut mode."""
+        if not (self.cut_mode_active or self.autocut_mode_active):
             return
-        
+
         # Get click position in data coordinates
         pos = event.scenePos()
         mouse_point = self.image_view.getView().mapSceneToView(pos)
         x = float(mouse_point.x())
         y = float(mouse_point.y())
-        
+
         # Check if click is within image bounds
         width, height = self.vm.image_size
         if not (0 <= x < width and 0 <= y < height):
             return
-        
+
+        if self.autocut_mode_active:
+            self._on_autocut_click(x, y)
+            return
+
         # Add draggable marker at click position
         role = "start" if len(self.cut_markers) == 0 else "end"
         self._create_marker(x, y, role)
@@ -1300,6 +1310,56 @@ class ImgReaderApp(QMainWindow):
         # If we have two markers, create the cut
         if len(self.cut_markers) == 2:
             self._create_cut_from_markers()
+
+    def _on_autocut_mode_toggled(self, checked: bool) -> None:
+        """Toggle autocut click-mode: click a peak to drop perpendicular X/Y cuts."""
+        if checked and not self.vm.model.is_open():
+            QMessageBox.warning(self, "No Image", "Please load an image first.")
+            self.cuts_dock.set_autocut_mode(False)
+            return
+        self.autocut_mode_active = checked
+        if checked:
+            # Cancel plain cut placement if it was active (mutually exclusive).
+            if self.cut_mode_active:
+                self.cut_mode_active = False
+                self.cuts_dock.make_cut_btn.setText("Make Cut")
+                self._clear_cut_markers()
+            self._remove_preview_line()
+            self._set_crosshair_visible(False)
+            if not hasattr(self.image_view.scene, '_cut_click_connected'):
+                self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
+                self.image_view.scene._cut_click_connected = True
+            self.status_label.setText("Autocut: click near a peak to drop X + Y cuts through it.")
+        else:
+            self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+
+    def _on_autocut_click(self, cx: float, cy: float) -> None:
+        """Drop two perpendicular (image X and Y) cuts through a click and auto-center each."""
+        width, height = self.vm.image_size
+        half = self.AUTOCUT_PROBE_HALF_LEN
+        template = self._current_cut_template()
+
+        def _clamp(x, y):
+            return (min(max(x, 0.0), width - 1.0), min(max(y, 0.0), height - 1.0))
+
+        added: list[int] = []
+        for dx, dy in ((1.0, 0.0), (0.0, 1.0)):  # image X, then image Y
+            x1, y1 = _clamp(cx - half * dx, cy - half * dy)
+            x2, y2 = _clamp(cx + half * dx, cy + half * dy)
+            bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+            res = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
+            if res is not None:
+                coords, fit = res
+                added.append(self._add_fitted_cut(coords, template, fit))
+
+        if not added:
+            self.status_label.setText("Autocut: no peak near the click; nothing added.")
+            return
+        self.cuts_dock.cuts_list.setCurrentRow(added[-1])
+        self._rebuild_cut_overlays()
+        self._refresh_peak_report()
+        self._schedule_session_save()
+        self.status_label.setText(f"Autocut: added {len(added)} cut(s) through the peak.")
     
     def _create_cut_from_markers(self) -> None:
         """Create and compute a cut from the two placed markers."""

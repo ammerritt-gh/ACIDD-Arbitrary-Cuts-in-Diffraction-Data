@@ -21,6 +21,7 @@ class CutsDock(QDockWidget):
     delete_cut_clicked = Signal()
     auto_center_clicked = Signal()
     split_peaks_clicked = Signal()
+    autocut_mode_toggled = Signal(bool)
     cut_selected = Signal(int)  # index of selected cut
     bin_size_changed = Signal(float)
     step_size_changed = Signal(float)
@@ -83,6 +84,16 @@ class CutsDock(QDockWidget):
         self.split_peaks_btn.setAutoDefault(False)
         self.split_peaks_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.split_peaks_btn)
+
+        self.autocut_mode_btn = QPushButton("Autocut mode")
+        self.autocut_mode_btn.setCheckable(True)
+        self.autocut_mode_btn.setToolTip(
+            "Toggle: click near a peak to drop two perpendicular (image X and Y)\n"
+            "cuts through it and auto-center each"
+        )
+        self.autocut_mode_btn.setAutoDefault(False)
+        self.autocut_mode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        controls_layout.addWidget(self.autocut_mode_btn)
 
         # Units toggle: define cut sizes in pixels or in reciprocal-lattice units.
         units_layout = QHBoxLayout()
@@ -169,6 +180,7 @@ class CutsDock(QDockWidget):
         self.make_cut_btn.clicked.connect(self._on_make_cut_clicked)
         self.auto_center_btn.clicked.connect(self.auto_center_clicked.emit)
         self.split_peaks_btn.clicked.connect(self.split_peaks_clicked.emit)
+        self.autocut_mode_btn.toggled.connect(self.autocut_mode_toggled.emit)
         self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)
@@ -354,6 +366,12 @@ class CutsDock(QDockWidget):
     def clear_cuts_list(self):
         """Clear all cuts from the list."""
         self.cuts_list.clear()
+
+    def set_autocut_mode(self, active: bool) -> None:
+        """Set the Autocut-mode button state without emitting ``autocut_mode_toggled``."""
+        block = self.autocut_mode_btn.blockSignals(True)
+        self.autocut_mode_btn.setChecked(active)
+        self.autocut_mode_btn.blockSignals(block)
 
     def set_cut_color(self, row: int, color: QColor) -> None:
         item = self.cuts_list.item(row)
