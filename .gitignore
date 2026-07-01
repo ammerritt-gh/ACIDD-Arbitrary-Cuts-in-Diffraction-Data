@@ -120,7 +120,7 @@ venv.bak/
 dmypy.json
 
 # Pyre type checker
-.pyre/
+.pyre/dwa
 
 # IDE
 .vscode/
@@ -134,3 +134,9 @@ dmypy.json
 Thumbs.db
 
 2025-11_ESRF_XRD_TaSe2/
+
+hklcuts-0.1.1.6/
+data/
+
+# Arby-Cut session persistence
+config/

@@ -13,13 +13,14 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QDockWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
     QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
-    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox
+    QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox, QListWidgetItem
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
 
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
+from arby_cut.session import Session, load_session, save_session
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
@@ -61,7 +62,6 @@ class ImgReaderApp(QMainWindow):
     cursor_label: QLabel
     zoom_label: QLabel
     status_label: QLabel
-    details_text: QTextEdit
     low_slider: QSlider
     high_slider: QSlider
     low_entry: QLineEdit
@@ -81,6 +81,17 @@ class ImgReaderApp(QMainWindow):
         self.vm = ImgReaderViewModel()
         self.current_filepath: str | None = None
         self._slider_update_in_progress = False
+
+        # Session persistence state.
+        # Cuts for files that are not currently active, keyed by absolute path.
+        self._file_cuts: dict[str, list[dict]] = {}
+        # Debounced autosave so rapid edits (drags, spinbox spins) coalesce.
+        self._session_save_timer = QTimer(self)
+        self._session_save_timer.setSingleShot(True)
+        self._session_save_timer.setInterval(500)
+        self._session_save_timer.timeout.connect(self._save_session_now)
+        # Suppress autosave while programmatically restoring the session.
+        self._restoring_session = False
 
         # Cut state
         self.cut_mode_active = False
@@ -158,7 +169,11 @@ class ImgReaderApp(QMainWindow):
         # Create menu bar for restoring docks
         self._create_menu_bar()
         self._register_shortcuts()
-    
+
+        # Restore the previous session on the next event-loop tick, once the docks
+        # and image view are fully realized (overlay positions need a valid view).
+        QTimer.singleShot(0, self._restore_session)
+
     def _connect_cuts_signals(self) -> None:
         """Connect signals from the cuts dock."""
         self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
@@ -379,17 +394,8 @@ class ImgReaderApp(QMainWindow):
                 padding=0
             )
         
-    def load_file(self) -> None:
-        """Open a file dialog and load the selected .img file."""
-        filepath, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select .img file",
-            "",
-            "IMG files (*.img);;All files (*)"
-        )
-        if not filepath:
-            return
-        
+    def _load_path(self, filepath: str) -> bool:
+        """Load ``filepath`` as the current image. Returns True on success."""
         try:
             # delegate to ViewModel
             self.vm.load_file(filepath)
@@ -404,87 +410,254 @@ class ImgReaderApp(QMainWindow):
             self.low_slider.setEnabled(True)
             self.high_slider.setEnabled(True)
             self._update_canvas(data)
-            self.show_file_summary()
             self._update_slice_info_bar()
             self._refresh_hkl_ui()
+            return True
         except Exception as exc:
             QMessageBox.critical(self, "Failed to load image", str(exc))
-            if self.reader:
+            if getattr(self, "reader", None):
                 self.reader.close()
                 self.reader = None
             self.current_filepath = None
-            self.details_text.setPlainText("Unable to load file. Please select another .img file.")
-    
+            self.status_label.setText("Unable to load file. Please select another .img file.")
+            return False
+
     def closeEvent(self, event) -> None:
-        """Cleanup and close the application."""
+        """Flush the session, then clean up and close the application."""
+        try:
+            self._session_save_timer.stop()
+            self._save_session_now()
+        except Exception:
+            # A save failure must never block the app from closing.
+            pass
         self.vm.close()
         event.accept()
-    
-    def show_file_summary(self) -> None:
-        """Populate the details panel with quick stats and header info."""
-        try:
-            data = self.vm.get_data()
-            width, height = self.vm.image_size
-            stats = self.vm.get_stats()
-            center_value = stats.get("center", 0.0)
-            header = self.vm.get_header()
-        except Exception as exc:
-            self.details_text.setPlainText(f"Unable to compute summary: {exc}")
-            return
-        
-        header_lines = []
-        if header:
-            for key in list(header.keys())[:]:
-                value = header[key]
-                header_lines.append(f"  {key}: {value}")
-        else:
-            header_lines.append("  <no metadata in header>")
-        
-        filepath_display = self.current_filepath or "<unknown file>"
 
-        summary = (
-            f"File: {filepath_display}\n"
-            f"Shape: {width} x {height} (width x height)\n"
-            f"Pixel stats (all values inclusive):\n"
-            f"  min: {stats['min']:.3f}\n"
-            f"  max: {stats['max']:.3f}\n"
-            f"  mean: {stats['mean']:.3f}\n"
-            f"  center pixel value: {center_value:.3f}\n\n"
-            + self._crystallography_summary()
-            + f"Header preview (first {len(header_lines)} entries):\n"
-            + "\n".join(header_lines)
+    # ------------------------------------------------------------------
+    # File workspace
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_path(path: str) -> str:
+        """Canonical key for de-duplicating and matching file paths."""
+        return os.path.normcase(os.path.abspath(path))
+
+    def _workspace_paths(self) -> list[str]:
+        """Return the workspace file paths in list order."""
+        widget = self.file_list_widget
+        return [
+            widget.item(row).data(Qt.ItemDataRole.UserRole)
+            for row in range(widget.count())
+        ]
+
+    def _add_workspace_item(self, path: str) -> QListWidgetItem:
+        """Append a file row (basename shown, full path in UserRole/tooltip)."""
+        item = QListWidgetItem(os.path.basename(path))
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(path)
+        if not os.path.exists(path):
+            item.setForeground(QBrush(QColor(150, 150, 150)))
+            item.setToolTip(f"{path}\n(missing)")
+        self.file_list_widget.addItem(item)
+        return item
+
+    def _find_workspace_item(self, path: str) -> QListWidgetItem | None:
+        key = self._normalize_path(path)
+        for row in range(self.file_list_widget.count()):
+            item = self.file_list_widget.item(row)
+            if self._normalize_path(item.data(Qt.ItemDataRole.UserRole)) == key:
+                return item
+        return None
+
+    def _on_add_files_clicked(self) -> None:
+        """Add one or more .img files to the workspace (deduped)."""
+        start_dir = os.path.dirname(self.current_filepath) if self.current_filepath else ""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add .img files", start_dir, "IMG files (*.img);;All files (*)"
         )
+        if not paths:
+            return
 
-        self.details_text.setPlainText(summary)
+        was_empty = self.file_list_widget.count() == 0
+        existing = {self._normalize_path(p) for p in self._workspace_paths()}
+        first_added: str | None = None
+        for path in paths:
+            key = self._normalize_path(path)
+            if key in existing:
+                continue
+            existing.add(key)
+            self._add_workspace_item(path)
+            if first_added is None:
+                first_added = path
 
-    def _crystallography_summary(self) -> str:
-        """Reciprocal-space block for the file details panel (empty if uncalibrated)."""
-        geom = self.vm.get_slice_geometry()
-        if geom is None:
-            return "Reciprocal space: no HKL calibration for this file.\n\n"
-        cell = geom.cell
-        dhkl_x, dhkl_y, inv_a = geom.pixel_step_hkl()
-        labels = geom.axis_hkl_labels()
-        lines = ["Reciprocal space:"]
-        if getattr(geom.layer, "name", None):
-            lines.append(f"  layer: {geom.layer.name}")
-        if cell is not None:
-            lines.append(
-                f"  cell: a={cell.a:.4f} b={cell.b:.4f} c={cell.c:.4f} "
-                f"alpha={cell.alpha:.3f} beta={cell.beta:.3f} gamma={cell.gamma:.3f}"
-            )
-        system = geom.crystal_system()
-        laue = geom.laue_class()
-        sys_line = f"  system: {system or 'unknown'}"
-        if laue:
-            sys_line += f"  (Laue {laue})"
-        lines.append(sys_line)
-        lines.append(f"  pixel size: {inv_a:.5g} 1/A (isotropic in reciprocal Angstrom)")
-        lines.append(f"  image-X -> {labels['x']}  step {dhkl_x} r.l.u./px")
-        lines.append(f"  image-Y -> {labels['y']}  step {dhkl_y} r.l.u./px")
-        if labels["fixed"]:
-            lines.append(f"  fixed: {labels['fixed']}")
-        return "\n".join(lines) + "\n\n"
+        if was_empty and first_added is not None:
+            self._activate_workspace_path(first_added)
+        self._schedule_session_save()
+
+    def _on_remove_files_clicked(self) -> None:
+        """Remove the selected file(s) from the workspace (cuts are retained)."""
+        items = self.file_list_widget.selectedItems()
+        if not items:
+            return
+
+        removed_active = False
+        # Remove in descending row order so earlier indices stay valid.
+        for item in sorted(items, key=self.file_list_widget.row, reverse=True):
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if self.current_filepath and self._normalize_path(path) == self._normalize_path(self.current_filepath):
+                removed_active = True
+            # Cuts stay in self._file_cuts keyed by path, so re-adding restores them.
+            self.file_list_widget.takeItem(self.file_list_widget.row(item))
+
+        if removed_active:
+            self.current_filepath = None
+            if self.file_list_widget.count() > 0:
+                first_path = self.file_list_widget.item(0).data(Qt.ItemDataRole.UserRole)
+                self._activate_workspace_path(first_path)
+            else:
+                self._clear_workspace_view()
+        self._schedule_session_save()
+
+    def _clear_workspace_view(self) -> None:
+        """Reset the image + cuts to the empty state (no active file)."""
+        self.cuts_dock.clear_cuts_list()
+        self._clear_active_cut_selection()
+        self.current_filepath = None
+        self.status_label.setText("No file loaded. Add files, then double-click one to open it.")
+
+    def _on_workspace_item_activated(self, item: QListWidgetItem) -> None:
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if path:
+            self._activate_workspace_path(path)
+
+    def _activate_workspace_path(self, path: str) -> None:
+        """Make ``path`` the active image, swapping its cuts in/out."""
+        # Cancel an in-progress cut so half-placed markers are discarded, not saved.
+        if self.cut_mode_active:
+            self.cut_mode_active = False
+            self._clear_cut_markers()
+            self.cuts_dock.make_cut_btn.setText("Make Cut")
+            self._remove_preview_line()
+            self._set_crosshair_visible(False)
+
+        # Capture the outgoing file's cuts before the list is cleared/repopulated.
+        self._store_current_file_cuts()
+
+        if not os.path.exists(path):
+            item = self._find_workspace_item(path)
+            if item is not None:
+                item.setForeground(QBrush(QColor(150, 150, 150)))
+                item.setToolTip(f"{path}\n(missing)")
+            self.status_label.setText(f"File not found: {path}")
+            return
+
+        if not self._load_path(path):
+            return
+
+        self._restore_file_cuts(path)
+
+        # Sync the list highlight to the active file without re-triggering handlers.
+        item = self._find_workspace_item(path)
+        if item is not None:
+            block = self.file_list_widget.blockSignals(True)
+            self.file_list_widget.setCurrentItem(item)
+            self.file_list_widget.blockSignals(block)
+
+        self._schedule_session_save()
+
+    # ------------------------------------------------------------------
+    # Session persistence
+    # ------------------------------------------------------------------
+    def _collect_current_cuts(self) -> list[dict]:
+        """Snapshot the active file's cuts from the cuts list (as copies)."""
+        cuts: list[dict] = []
+        widget = self.cuts_dock.cuts_list
+        for row in range(widget.count()):
+            item = widget.item(row)
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, dict):
+                cuts.append(dict(data))
+        return cuts
+
+    def _store_current_file_cuts(self) -> None:
+        """Persist the active file's live cuts into the in-memory map."""
+        if self.current_filepath:
+            self._file_cuts[self.current_filepath] = self._collect_current_cuts()
+
+    def _restore_file_cuts(self, path: str) -> None:
+        """Repopulate the cuts list from the stored cuts for ``path``."""
+        self.cuts_dock.clear_cuts_list()
+        self.active_cut_index = -1
+        stored = self._file_cuts.get(path, [])
+        for idx, cut_data in enumerate(stored):
+            self.cuts_dock.add_cut_to_list(f"Cut {idx + 1}", dict(cut_data))
+        # add_cut_to_list selects each item as it is added; leave no cut active so
+        # the restored cuts render as static overlays until the user picks one.
+        self._clear_active_cut_selection()
+
+    def _schedule_session_save(self) -> None:
+        """Restart the debounced autosave (no-op while restoring)."""
+        if self._restoring_session:
+            return
+        self._session_save_timer.start()
+
+    def _save_session_now(self) -> None:
+        """Serialize the workspace + all files' cuts to disk."""
+        if self._restoring_session:
+            return
+        # Make sure the live active cuts are captured before serializing.
+        self._store_current_file_cuts()
+        files = self._workspace_paths()
+        keys = {self._normalize_path(p) for p in files}
+        cuts = {
+            path: clist
+            for path, clist in self._file_cuts.items()
+            if self._normalize_path(path) in keys
+        }
+        session = Session(
+            files=files,
+            active_file=self.current_filepath,
+            cuts=cuts,
+        )
+        try:
+            save_session(session)
+        except Exception:
+            # Autosave should never crash the UI.
+            pass
+
+    def _restore_session(self) -> None:
+        """Rebuild the workspace, active file, and cuts from the saved session."""
+        self._restoring_session = True
+        try:
+            session = load_session()
+            for path in session.files:
+                self._add_workspace_item(path)
+            workspace_keys = {self._normalize_path(p) for p in session.files}
+            self._file_cuts = {
+                path: list(clist)
+                for path, clist in session.cuts.items()
+                if self._normalize_path(path) in workspace_keys
+            }
+
+            active = None
+            if session.active_file and os.path.exists(session.active_file) \
+                    and self._normalize_path(session.active_file) in workspace_keys:
+                active = session.active_file
+            else:
+                for path in session.files:
+                    if os.path.exists(path):
+                        active = path
+                        break
+
+            if active is not None:
+                if self._load_path(active):
+                    self._restore_file_cuts(active)
+                    item = self._find_workspace_item(active)
+                    if item is not None:
+                        block = self.file_list_widget.blockSignals(True)
+                        self.file_list_widget.setCurrentItem(item)
+                        self.file_list_widget.blockSignals(block)
+        finally:
+            self._restoring_session = False
 
     def _update_slice_info_bar(self) -> None:
         """Refresh the reciprocal-space info bar above the image."""
@@ -922,7 +1095,18 @@ class ImgReaderApp(QMainWindow):
         cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
         cut_data.update({'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
-    
+        self._schedule_session_save()
+
+    def _update_active_cut_params(self, **fields) -> None:
+        """Write parameter edits (bin/step/units/constraints) back to the active cut."""
+        current_item = self.cuts_dock.cuts_list.currentItem()
+        if current_item is None:
+            return
+        cut_data = current_item.data(Qt.ItemDataRole.UserRole) or {}
+        cut_data.update(fields)
+        current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+        self._schedule_session_save()
+
     def _on_make_cut_clicked(self) -> None:
         """Handle the 'Make Cut' button click."""
         if not self.vm.model.is_open():
@@ -1033,6 +1217,7 @@ class ImgReaderApp(QMainWindow):
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
+        self._schedule_session_save()
     
     def _refresh_hkl_ui(self) -> None:
         """Sync HKL-dependent controls to the freshly loaded file's calibration."""
@@ -1116,6 +1301,7 @@ class ImgReaderApp(QMainWindow):
             'step_size': self.cuts_dock.get_step_size(),
         })
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+        self._schedule_session_save()
 
     def _update_endpoint_fields(self) -> None:
         """Reflect the active cut's endpoints in the HKL entry fields."""
@@ -1392,6 +1578,7 @@ class ImgReaderApp(QMainWindow):
         cut_data['fix_longitudinal'] = self.fix_longitudinal
         cut_data['fix_transverse'] = self.fix_transverse
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
+        self._schedule_session_save()
 
     def _reset_constraint_state(self) -> None:
         self.fix_horizontal = False
@@ -1551,16 +1738,19 @@ class ImgReaderApp(QMainWindow):
         if self.cuts_dock.cuts_list.count() == 0:
             self.active_cut_index = -1
         self._update_view_mouse_mode()
+        self._schedule_session_save()
     
     def _on_bin_size_changed(self, value: float) -> None:
         """Handle bin size change."""
         if self.current_cut_coords is not None:
             self._compute_and_display_cut()
-    
+            self._update_active_cut_params(bin_size=value)
+
     def _on_step_size_changed(self, value: float) -> None:
         """Handle step size change."""
         if self.current_cut_coords is not None:
             self._compute_and_display_cut()
+            self._update_active_cut_params(step_size=value)
     
     def _on_cut_selected(self, index: int) -> None:
         """Handle selection of a cut from the list."""
