@@ -1026,8 +1026,15 @@ class ImgReaderApp(QMainWindow):
         return marker
 
     def _refresh_marker_positions(self) -> None:
-        for marker in self.cut_markers:
-            marker.refresh_scene_position()
+        # Re-anchoring markers to their (unchanged) data coords on a view range change
+        # must not trigger a cut recompute; setPos fires the marker's move callback.
+        prev = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            for marker in self.cut_markers:
+                marker.refresh_scene_position()
+        finally:
+            self._suppress_marker_callback = prev
 
     def _on_view_range_changed(self, *_: Any) -> None:
         if not self.cut_markers:
@@ -1037,6 +1044,13 @@ class ImgReaderApp(QMainWindow):
     def _set_cut_line_enabled(self, enabled: bool) -> None:
         if self.cut_line is not None:
             self.cut_line.set_enabled(enabled)
+
+    def _on_active_cut_line_clicked(self) -> None:
+        """A plain click on the active cut line deselects it (toggle off)."""
+        # Defer: _clear_active_cut_selection() deletes the cut_line item that is
+        # currently handling this click; tearing it down synchronously inside its
+        # own event handler can crash. Run on the next event-loop tick instead.
+        QTimer.singleShot(0, self._clear_active_cut_selection)
 
     def _update_view_mouse_mode(self) -> None:
         if not hasattr(self, "image_view"):
@@ -1176,6 +1190,7 @@ class ImgReaderApp(QMainWindow):
         self.cut_line = DraggableCutLine(
             self.image_view.getView(),
             on_dragged=self._on_cut_line_dragged,
+            on_clicked=self._on_active_cut_line_clicked,
             pen=pen,
         )
         self.cut_line.setData([x1, x2], [y1, y2])
@@ -1791,6 +1806,7 @@ class ImgReaderApp(QMainWindow):
         self.cut_line = DraggableCutLine(
             self.image_view.getView(),
             on_dragged=self._on_cut_line_dragged,
+            on_clicked=self._on_active_cut_line_clicked,
             pen=pen,
         )
         self.cut_line.setData([x1, x2], [y1, y2])

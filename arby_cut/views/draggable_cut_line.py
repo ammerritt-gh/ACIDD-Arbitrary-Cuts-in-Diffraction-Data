@@ -8,10 +8,11 @@ from PySide6.QtGui import QCursor
 class DraggableCutLine(pg.PlotCurveItem):
     """Plot curve item that supports dragging to translate a cut."""
 
-    def __init__(self, view, on_dragged=None, **kwargs):
+    def __init__(self, view, on_dragged=None, on_clicked=None, **kwargs):
         super().__init__(**kwargs)
         self.view = view
         self.on_dragged = on_dragged
+        self.on_clicked = on_clicked
         self._drag_active = False
         self._enabled = True
         self.setZValue(90)
@@ -25,6 +26,8 @@ class DraggableCutLine(pg.PlotCurveItem):
         if not self._enabled or event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
+        if self.on_clicked is not None:
+            self.on_clicked()
         event.accept()
 
     def mouseDragEvent(self, event):  # type: ignore[override]
