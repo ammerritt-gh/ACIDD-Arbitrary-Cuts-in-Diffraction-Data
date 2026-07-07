@@ -20,6 +20,7 @@ class CutsDock(QDockWidget):
     make_cut_clicked = Signal()
     delete_cut_clicked = Signal()
     auto_center_clicked = Signal()
+    fit_cut_clicked = Signal()
     split_peaks_clicked = Signal()
     autocut_mode_toggled = Signal(bool)
     cut_selected = Signal(int)  # index of selected cut
@@ -79,6 +80,14 @@ class CutsDock(QDockWidget):
         self.auto_center_btn.setAutoDefault(False)
         self.auto_center_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         controls_layout.addWidget(self.auto_center_btn)
+
+        self.fit_cut_btn = QPushButton("Fit Cut")
+        self.fit_cut_btn.setToolTip(
+            "Fit the peak inside the selected cut and record it — without moving the cut"
+        )
+        self.fit_cut_btn.setAutoDefault(False)
+        self.fit_cut_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        controls_layout.addWidget(self.fit_cut_btn)
 
         self.split_peaks_btn = QPushButton("Split Peaks")
         self.split_peaks_btn.setToolTip(
@@ -185,6 +194,7 @@ class CutsDock(QDockWidget):
         # Connect signals
         self.make_cut_btn.clicked.connect(self._on_make_cut_clicked)
         self.auto_center_btn.clicked.connect(self.auto_center_clicked.emit)
+        self.fit_cut_btn.clicked.connect(self.fit_cut_clicked.emit)
         self.split_peaks_btn.clicked.connect(self.split_peaks_clicked.emit)
         self.autocut_mode_btn.toggled.connect(self.autocut_mode_toggled.emit)
         self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)

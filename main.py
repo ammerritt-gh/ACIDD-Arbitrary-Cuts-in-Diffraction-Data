@@ -228,6 +228,7 @@ class ImgReaderApp(QMainWindow):
         """Connect signals from the cuts dock."""
         self.cuts_dock.make_cut_clicked.connect(self._on_make_cut_clicked)
         self.cuts_dock.auto_center_clicked.connect(self._on_auto_center_clicked)
+        self.cuts_dock.fit_cut_clicked.connect(self._on_fit_cut_clicked)
         self.cuts_dock.split_peaks_clicked.connect(self._on_split_peaks_clicked)
         self.cuts_dock.autocut_mode_toggled.connect(self._on_autocut_mode_toggled)
         self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
@@ -1714,7 +1715,29 @@ class ImgReaderApp(QMainWindow):
         self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
         self._refresh_peak_report()
 
-    def _display_active_cut_fit(self, note_estimate: bool = False) -> None:
+    def _on_fit_cut_clicked(self) -> None:
+        """Fit the peak inside the active cut and record it, without moving the cut."""
+        if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
+            self.status_label.setText("Select or create a cut over a peak before fitting.")
+            return
+
+        x1, y1, x2, y2 = self.current_cut_coords
+        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+        result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
+        if result is None:
+            self.status_label.setText("Fit Cut: no peak stands out here; cut unchanged.")
+            return
+        fit_coords, fit = result  # midpoint(fit_coords) is the fitted peak center
+
+        # Leave the cut geometry (markers / list item x1..y2) exactly where it is;
+        # only record and report the fitted peak.
+        self._store_cut_fit(self.active_cut_index, fit_coords, fit)
+        self._display_active_cut_fit(
+            note_estimate=(fit.method == "estimate"), center_coords=fit_coords
+        )
+        self._refresh_peak_report()
+
+    def _display_active_cut_fit(self, note_estimate: bool = False, center_coords=None) -> None:
         """Re-fit the (now-centered) active cut and overlay the fit on the profile.
 
         The fit is done on the same profile that is drawn (the cut's own step) so the
@@ -1747,7 +1770,13 @@ class ImgReaderApp(QMainWindow):
         self.cut_profile_dock.update_cut_plot(display_x, intensities, x_label, title, fit_x=fit_x, fit_y=fit_y)
 
         # Report the peak center (HKL when calibrated) + integrated intensity.
-        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        # ``center_coords`` (fitted peak endpoints) overrides the cut midpoint so a
+        # Fit Cut reports the fitted peak location rather than the unmoved cut's center.
+        if center_coords is not None:
+            fx1, fy1, fx2, fy2 = center_coords
+            cx, cy = (fx1 + fx2) / 2.0, (fy1 + fy2) / 2.0
+        else:
+            cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         geom = self.vm.get_slice_geometry()
         if geom is not None:
             h, k, l = geom.pixel_to_hkl(cx, cy)
@@ -1756,8 +1785,9 @@ class ImgReaderApp(QMainWindow):
             where = f"pixel=({cx:.1f}, {cy:.1f})"
         integrated = pseudo_voigt_area(fit.height, fit.fwhm, fit.eta)
         suffix = " [estimate — scipy unavailable/weak peak]" if note_estimate else ""
+        verb = "Fitted peak" if center_coords is not None else "Auto-centered on peak"
         self.status_label.setText(
-            f"Auto-centered on peak: {where}, integrated={integrated:.3g}, "
+            f"{verb}: {where}, integrated={integrated:.3g}, "
             f"height={fit.height:.3g}, FWHM={fit.fwhm:.3g}px{suffix}"
         )
 
