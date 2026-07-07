@@ -1375,14 +1375,20 @@ class ImgReaderApp(QMainWindow):
             return (min(max(x, 0.0), width - 1.0), min(max(y, 0.0), height - 1.0))
 
         added: list[int] = []
-        for dx, dy in ((1.0, 0.0), (0.0, 1.0)):  # image X, then image Y
+        for dx, dy in ((1.0, 0.0), (0.0, 1.0)):  # image X (horizontal), then image Y (vertical)
+            # Each cut gets only its own axis lock; never inherit the other direction's fix.
+            cut_tmpl = dict(template)
+            cut_tmpl['fix_horizontal'] = (dx == 1.0)
+            cut_tmpl['fix_vertical'] = (dy == 1.0)
+            cut_tmpl['fix_longitudinal'] = False
+            cut_tmpl['fix_transverse'] = False
             x1, y1 = _clamp(cx - half * dx, cy - half * dy)
             x2, y2 = _clamp(cx + half * dx, cy + half * dy)
             bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
             res = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
             if res is not None:
                 coords, fit = res
-                added.append(self._add_fitted_cut(coords, template, fit))
+                added.append(self._add_fitted_cut(coords, cut_tmpl, fit))
 
         if not added:
             self.status_label.setText("Autocut: no peak near the click; nothing added.")
