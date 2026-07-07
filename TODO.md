@@ -1,0 +1,12 @@
+- Config menu
+- Make the autocut do an iterated set of scans to narrow down the center of the peak, not relying on the user's click
+- Autocut XY vs. LT modes
+- Autofind all peaks in the image
+- Batch auto-apply cuts to an image
+- Rejigger/center points after applying template option
+- Move view controls to bottom-left
+- Greatly expand area for main iamge, basically move anything top-bottom bar into sidebar if possible, let it really breathe
+- Fix up transverse/longitudinal scan fixing as they get moved around
+- Peak cuts as regions/2D areas with the 1D nested inside
+- integrated 2D area instead of a line cut (i.e. a circle around a point)
+- Accounting for different lattices with different directions and scales for cuts/bins

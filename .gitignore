@@ -140,3 +140,6 @@ data/
 
 # Arby-Cut session persistence
 config/
+
+# Downloaded launcher tooling (uv.exe fetched by run.bat / run.ps1)
+tools/

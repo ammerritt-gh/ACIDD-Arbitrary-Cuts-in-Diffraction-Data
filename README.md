@@ -10,7 +10,19 @@ Arby-Cut provides tools for working with .img files using the fabio library. It 
 - Read pixel values at specific coordinates
 - **Create arbitrary line cuts with precise integration and binning** ✨ NEW!
 
-## Installation
+## Quick start (Windows — no Python needed)
+
+Double-click **`run.bat`** (or run `.\run.ps1` in PowerShell).
+
+On the first run it downloads everything it needs — a small tool called
+[uv](https://docs.astral.sh/uv/), its own Python 3.13, and the required
+packages — into a local `.venv`. **Nothing has to be preinstalled**, not even
+Python. Internet is required only the first time; later runs are fast and work
+offline. If setup fails, the window stays open showing the error.
+
+## Installation (developers)
+
+If you already manage your own Python environment:
 
 ```bash
 pip install -r requirements.txt
