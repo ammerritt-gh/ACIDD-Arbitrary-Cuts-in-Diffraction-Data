@@ -19,9 +19,13 @@ def create_view_controls_dock(parent) -> QDockWidget:
 
     widget = QWidget()
     layout = QVBoxLayout()
+    layout.setContentsMargins(6, 6, 6, 6)
+    layout.setSpacing(4)
 
     intensity_group = QGroupBox("Intensity Scaling")
     intensity_layout = QVBoxLayout()
+    intensity_layout.setContentsMargins(6, 4, 6, 4)
+    intensity_layout.setSpacing(4)
 
     min_layout = QHBoxLayout()
     min_layout.addWidget(QLabel("Min value:"))
@@ -38,9 +42,10 @@ def create_view_controls_dock(parent) -> QDockWidget:
     parent.low_entry.returnPressed.connect(parent.on_low_entry_commit)
     parent.low_entry.editingFinished.connect(parent.on_low_entry_commit)
     min_layout.addWidget(parent.low_entry)
+    # Kept for _update_intensity_labels() but not shown: it duplicated the entry
+    # value and its 100px min-width blew out the narrow left column.
     parent.low_label = QLabel("min")
-    parent.low_label.setMinimumWidth(100)
-    min_layout.addWidget(parent.low_label)
+    parent.low_label.setVisible(False)
     intensity_layout.addLayout(min_layout)
 
     max_layout = QHBoxLayout()
@@ -58,9 +63,9 @@ def create_view_controls_dock(parent) -> QDockWidget:
     parent.high_entry.returnPressed.connect(parent.on_high_entry_commit)
     parent.high_entry.editingFinished.connect(parent.on_high_entry_commit)
     max_layout.addWidget(parent.high_entry)
+    # Kept for _update_intensity_labels() but not shown (see low_label above).
     parent.high_label = QLabel("max")
-    parent.high_label.setMinimumWidth(100)
-    max_layout.addWidget(parent.high_label)
+    parent.high_label.setVisible(False)
     intensity_layout.addLayout(max_layout)
 
     mode_layout = QHBoxLayout()

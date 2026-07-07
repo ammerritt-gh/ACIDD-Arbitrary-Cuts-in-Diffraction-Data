@@ -23,6 +23,8 @@ class CutProfileDock(QDockWidget):
 
         container = QWidget()
         layout = QVBoxLayout(container)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(2)
 
         self.cut_plot = pg.PlotWidget(title="Integrated Intensity")
         self.cut_plot.setLabel('left', 'Intensity')
@@ -31,7 +33,7 @@ class CutProfileDock(QDockWidget):
         # axis shows plain numbers (e.g. 0.02) instead of a "x0.001" multiplier.
         self.cut_plot.getAxis('bottom').enableAutoSIPrefix(False)
         self.cut_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.cut_plot.setMinimumHeight(200)
+        self.cut_plot.setMinimumHeight(160)
         layout.addWidget(self.cut_plot)
         self.setWidget(container)
 

@@ -19,8 +19,12 @@ def create_plot_dock(parent) -> QDockWidget:
 
     widget = QWidget()
     layout = QVBoxLayout()
+    layout.setContentsMargins(2, 2, 2, 2)
+    layout.setSpacing(2)
 
     zoom_layout = QHBoxLayout()
+    zoom_layout.setContentsMargins(0, 0, 0, 0)
+    zoom_layout.setSpacing(4)
     zoom_layout.addWidget(QLabel("Zoom:"))
     parent.zoom_in_btn = QPushButton("+")
     parent.zoom_in_btn.setMaximumWidth(40)
@@ -54,6 +58,9 @@ def create_plot_dock(parent) -> QDockWidget:
     parent.image_view.ui.roiBtn.hide()  # Hide ROI button
     parent.image_view.ui.menuBtn.hide()  # Hide menu button
     parent.image_view.view.setBackgroundColor('#111111')
+    # Keep the built-in histogram/colorbar draggable but narrow so the image gets
+    # the bulk of the width.
+    parent.image_view.ui.histogram.setFixedWidth(110)
     
     # Get the PlotItem for custom mouse events
     parent.plot_item = parent.image_view.getView()

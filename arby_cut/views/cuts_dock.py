@@ -59,10 +59,14 @@ class CutsDock(QDockWidget):
         """Initialize the UI components."""
         container = QWidget()
         layout = QVBoxLayout(container)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
 
         # Cut creation controls
         controls_group = QGroupBox("Cut Controls")
         controls_layout = QVBoxLayout()
+        controls_layout.setContentsMargins(6, 4, 6, 4)
+        controls_layout.setSpacing(4)
 
         self.make_cut_btn = QPushButton("Make Cut")
         self.make_cut_btn.setToolTip("Click to place two markers on the plot to define a cut")
@@ -155,7 +159,9 @@ class CutsDock(QDockWidget):
         # Cut list (for managing multiple cuts)
         list_group = QGroupBox("Active Cuts")
         list_layout = QVBoxLayout()
-        
+        list_layout.setContentsMargins(6, 4, 6, 4)
+        list_layout.setSpacing(4)
+
         self.cuts_list = QListWidget()
         self.cuts_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         list_layout.addWidget(self.cuts_list)
@@ -220,6 +226,8 @@ class CutsDock(QDockWidget):
         """Group for reading/setting the cut endpoints in HKL (shown in HKL mode)."""
         self.endpoints_group = QGroupBox("Endpoints (HKL)")
         grid = QGridLayout()
+        grid.setContentsMargins(6, 4, 6, 4)
+        grid.setSpacing(4)
         grid.addWidget(QLabel("H"), 0, 1)
         grid.addWidget(QLabel("K"), 0, 2)
         grid.addWidget(QLabel("L"), 0, 3)
@@ -255,6 +263,8 @@ class CutsDock(QDockWidget):
         """Group for saving the current cuts as a template and applying templates."""
         group = QGroupBox("Cut Template")
         vbox = QVBoxLayout()
+        vbox.setContentsMargins(6, 4, 6, 4)
+        vbox.setSpacing(4)
 
         self.template_combo = QComboBox()
         self.template_combo.setToolTip("Saved cut templates. The selected one is used by Apply and auto-apply.")
@@ -513,6 +523,8 @@ class CutsDock(QDockWidget):
     def _create_constraint_controls(self):
         """Four mutually-exclusive orientation locks for the active cut."""
         layout = QVBoxLayout()
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
 
         axis_row = QHBoxLayout()
         self.fix_horizontal_btn = QPushButton("Fix Horizontal")
@@ -557,6 +569,8 @@ class CutsDock(QDockWidget):
 
     def _create_visualization_controls(self):
         layout = QHBoxLayout()
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
         self.show_boxes_check = QCheckBox("Show Integration Boxes")
         self.show_boxes_check.setToolTip("Toggle visualization of integration bins along the cut")
         layout.addWidget(self.show_boxes_check)

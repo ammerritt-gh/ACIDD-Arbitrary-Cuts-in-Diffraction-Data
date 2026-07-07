@@ -138,8 +138,11 @@ class ImgReaderApp(QMainWindow):
         self.cut_overlays: list[dict[str, pg.GraphicsObject | None]] = []
         self._cut_shortcuts: list[QShortcut] = []
         
-        # Create central widget (empty, we use docks)
+        # No central widget: all content lives in docks. A visible central widget
+        # would claim QMainWindow's stretch priority and leave a dead gap beside
+        # the image when maximized, so collapse it to zero size.
         central_widget = QWidget()
+        central_widget.setMaximumSize(0, 0)
         self.setCentralWidget(central_widget)
         
         # Create dock widgets (store references)
@@ -164,21 +167,40 @@ class ImgReaderApp(QMainWindow):
         ]
         self._install_dock_window_hooks()
 
+        # Cap the side columns so surplus width on maximize flows to the center
+        # Image Display instead of the Cuts/Files docks (which otherwise expand to
+        # grab it). Generous caps still leave room to drag the panels wider.
+        for dock in (self.file_dock, self.view_controls_dock):
+            dock.setMaximumWidth(300)
+        for dock in (self.cuts_dock, self.peak_report_dock):
+            dock.setMaximumWidth(380)
+
         # Prefer the plot dock to be the prominent central area: arrange docks
         try:
-            self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
             self.splitDockWidget(self.file_dock, self.plot_dock, Qt.Orientation.Horizontal)
+            self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
             self.splitDockWidget(self.plot_dock, self.cut_profile_dock, Qt.Orientation.Vertical)
             self.tabifyDockWidget(self.cuts_dock, self.peak_report_dock)
             self.cuts_dock.raise_()
+            # Narrow left (Files/View Controls) and right (Cuts) columns so the
+            # center Image Display keeps the bulk of the width.
+            left_w, right_w = 210, 300
             self.resizeDocks(
-                [self.file_dock, self.plot_dock],
-                [260, max(500, self.width() - 260)],
+                [self.file_dock, self.plot_dock, self.cuts_dock],
+                [left_w, max(500, self.width() - left_w - right_w), right_w],
                 Qt.Orientation.Horizontal,
             )
+            # Keep View Controls compact; give Files the rest of the left column.
+            self.resizeDocks(
+                [self.file_dock, self.view_controls_dock],
+                [max(300, self.height() - 200), 200],
+                Qt.Orientation.Vertical,
+            )
+            # Cut Profile sits beneath the dominant image with enough height to
+            # read the curve; the image still keeps the majority of the height.
             self.resizeDocks(
                 [self.plot_dock, self.cut_profile_dock],
-                [max(500, self.height() - 240), 240],
+                [max(400, self.height() - 220), 220],
                 Qt.Orientation.Vertical,
             )
         except Exception:
