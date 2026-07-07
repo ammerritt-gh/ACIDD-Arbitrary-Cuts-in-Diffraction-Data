@@ -170,6 +170,23 @@ def _robust_noise(y: np.ndarray) -> float:
     return 1.4826 * float(np.median(np.abs(y - med)))
 
 
+def peak_stands_out(intensities, height, *, min_dyn_frac: float = 0.1, min_snr: float = 4.0) -> bool:
+    """Whether a fitted peak of amplitude ``height`` clears the profile noise.
+
+    Rejects flat/noise regions: the peak amplitude must be a real fraction of the
+    profile's dynamic range *and* stand above the robust (MAD) noise floor.
+    """
+    y = np.asarray(intensities, dtype=float)
+    height = float(height)
+    if height <= 0 or y.size == 0:
+        return False
+    dyn = float(np.max(y) - np.min(y))
+    if dyn <= 0 or height < min_dyn_frac * dyn:
+        return False
+    noise = _robust_noise(y)
+    return not (noise > 0 and height < min_snr * noise)
+
+
 def find_profile_peaks(
     x,
     y,

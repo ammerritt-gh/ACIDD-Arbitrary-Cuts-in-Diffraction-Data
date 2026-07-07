@@ -27,8 +27,10 @@ from arby_cut.cut_template import capture_template, apply_template
 from arby_cut.peak_fit import (
     fit_pseudo_voigt,
     find_profile_peaks,
+    peak_stands_out,
     pseudo_voigt_area,
 )
+from arby_cut.peak_find_2d import snap_to_local_max, find_peak_2d
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
@@ -71,6 +73,9 @@ class ImgReaderApp(QMainWindow):
     # Autocut click-mode: initial probe half-length (pixels) of the X/Y cuts placed
     # through a click before they are fit and trimmed to ~6x FWHM.
     AUTOCUT_PROBE_HALF_LEN = 25.0
+    # Autocut click-mode: on click, snap to the brightest pixel within this radius
+    # (pixels) so a near-click still seeds the 2-D peak walk on the peak.
+    AUTOCUT_SNAP_RADIUS = 5
 
     # UI elements populated by dock factory helpers
     image_view: Any
@@ -1375,6 +1380,24 @@ class ImgReaderApp(QMainWindow):
         def _clamp(x, y):
             return (min(max(x, 0.0), width - 1.0), min(max(y, 0.0), height - 1.0))
 
+        # Snap a near-click onto the brightest nearby pixel, then walk the crossing
+        # point onto the true 2-D peak center. Fall back to the snapped click if the
+        # coupled walk can't lock a peak; each probe below is then auto-centered as
+        # before along its own axis.
+        cx, cy = snap_to_local_max(self.vm.get_data(), cx, cy, self.AUTOCUT_SNAP_RADIUS)
+        px1, py1 = _clamp(cx - half, cy)
+        px2, py2 = _clamp(cx + half, cy)
+        bin_px, step_px = self._entered_bin_step_pixels(px1, py1, px2, py2)
+        line_len = float(np.hypot(px2 - px1, py2 - py1))
+        fit_step = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
+        walk = find_peak_2d(
+            cx, cy, self._sample_profile,
+            half_len=half, bin_px=bin_px, fit_step=fit_step,
+            bounds=(width, height), min_points=self.AUTO_CENTER_MIN_POINTS,
+        )
+        if walk is not None:
+            cx, cy = walk.x, walk.y
+
         added: list[int] = []
         for dx, dy in ((1.0, 0.0), (0.0, 1.0)):  # image X (horizontal), then image Y (vertical)
             # Each cut gets only its own axis lock; never inherit the other direction's fix.
@@ -1394,6 +1417,7 @@ class ImgReaderApp(QMainWindow):
         if not added:
             self.status_label.setText("Autocut: no peak near the click; nothing added.")
             return
+        # Selecting the row redraws its profile + fit overlay via _on_cut_selected.
         self.cuts_dock.cuts_list.setCurrentRow(added[-1])
         self._rebuild_cut_overlays()
         self._refresh_peak_report()
@@ -1669,10 +1693,7 @@ class ImgReaderApp(QMainWindow):
         if not fit.ok or not (0.0 <= fit.center <= line_len) or fit.fwhm <= 0:
             return None
         # Reject flat/noise regions: the peak must stand clear of the profile noise.
-        dyn = float(np.max(intensities) - np.min(intensities))
-        med = float(np.median(intensities))
-        noise = 1.4826 * float(np.median(np.abs(intensities - med)))
-        if fit.height <= 0 or dyn <= 0 or fit.height < 0.1 * dyn or (noise > 0 and fit.height < 4.0 * noise):
+        if not peak_stands_out(intensities, fit.height):
             return None
 
         # Recenter on the fitted peak and trim to ~2*half*FWHM total.
@@ -2441,6 +2462,11 @@ class ImgReaderApp(QMainWindow):
         # Store coordinates and recompute
         self.current_cut_coords = (x1, y1, x2, y2)
         self._compute_and_display_cut()
+        # If this cut was already fitted, redraw its fit overlay on the profile so
+        # the fit persists across selections (not just at the moment it was made).
+        stored_fit = cut_data.get('fit')
+        if isinstance(stored_fit, dict):
+            self._display_active_cut_fit(note_estimate=(stored_fit.get('method') == 'estimate'))
         self._update_endpoint_fields()
         self._rebuild_cut_overlays()
         self._update_view_mouse_mode()
