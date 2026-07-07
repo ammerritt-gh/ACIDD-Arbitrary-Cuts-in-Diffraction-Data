@@ -32,6 +32,7 @@ class Session:
     files: list[str] = field(default_factory=list)          # workspace order
     active_file: str | None = None
     cuts: dict[str, list[dict]] = field(default_factory=dict)
+    areas: dict[str, list[dict]] = field(default_factory=dict)
     templates: dict[str, list[dict]] = field(default_factory=dict)
     active_template: str | None = None
     auto_apply_template: bool = False
@@ -61,6 +62,7 @@ def load_session(path: Path | None = None) -> Session:
             data = json.load(f)
         files = data.get("files") or []
         cuts = data.get("cuts") or {}
+        areas = data.get("areas") or {}
         templates = data.get("templates") or {}
         return Session(
             files=[str(p) for p in files if isinstance(p, str)],
@@ -69,6 +71,11 @@ def load_session(path: Path | None = None) -> Session:
                 str(p): [c for c in clist if isinstance(c, dict)]
                 for p, clist in cuts.items()
                 if isinstance(clist, list)
+            },
+            areas={
+                str(p): [a for a in alist if isinstance(a, dict)]
+                for p, alist in areas.items()
+                if isinstance(alist, list)
             },
             templates={
                 str(name): [c for c in clist if isinstance(c, dict)]

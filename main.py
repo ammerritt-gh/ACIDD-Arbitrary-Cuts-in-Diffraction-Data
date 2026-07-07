@@ -31,10 +31,12 @@ from arby_cut.peak_fit import (
     pseudo_voigt_area,
 )
 from arby_cut.peak_find_2d import snap_to_local_max, find_peak_2d
+from arby_cut.integrate_area import disk_sum, shell_means, expand_radius
 from arby_cut.views.file_dock import create_file_dock
 from arby_cut.views.plot_dock import create_plot_dock
 from arby_cut.views.view_controls_dock import create_view_controls_dock
 from arby_cut.views.cuts_dock import CutsDock
+from arby_cut.views.areas_dock import AreasDock
 from arby_cut.views.draggable_marker import DraggableMarker
 from arby_cut.views.cut_profile_dock import CutProfileDock
 from arby_cut.views.peak_report_dock import PeakReportDock
@@ -76,6 +78,12 @@ class ImgReaderApp(QMainWindow):
     # Autocut click-mode: on click, snap to the brightest pixel within this radius
     # (pixels) so a near-click still seeds the 2-D peak walk on the peak.
     AUTOCUT_SNAP_RADIUS = 5
+    # Integrate-area mode: upper bound (pixels) on how far a circle is grown while
+    # searching for the background-flattening radius (clamped to the image edges).
+    AREA_MAX_RADIUS = 80
+    # Background annulus thickness (pixels) sampled just outside the circle when a
+    # user drags/resizes an area ROI (live recompute, no re-expansion).
+    AREA_BG_RING = 4
 
     # UI elements populated by dock factory helpers
     image_view: Any
@@ -107,6 +115,8 @@ class ImgReaderApp(QMainWindow):
         # Session persistence state.
         # Cuts for files that are not currently active, keyed by absolute path.
         self._file_cuts: dict[str, list[dict]] = {}
+        # Integrated-area circles for non-active files, keyed by absolute path.
+        self._file_areas: dict[str, list[dict]] = {}
         # Cut templates: name -> list of portable template-cut dicts.
         self._templates: dict[str, list[dict]] = {}
         self._active_template: str | None = None
@@ -142,6 +152,13 @@ class ImgReaderApp(QMainWindow):
         self._crosshair_pen.setCosmetic(True)
         self.cut_overlays: list[dict[str, pg.GraphicsObject | None]] = []
         self._cut_shortcuts: list[QShortcut] = []
+
+        # Integrated-area (2-D circle) state.
+        self.area_mode_active = False       # click-to-drop an integration circle
+        self.active_area_index = -1
+        self.active_area_roi: pg.CircleROI | None = None
+        self.area_overlays: list[dict[str, pg.GraphicsObject | None]] = []
+        self._suppress_area_roi_callback = False
         
         # No central widget: all content lives in docks. A visible central widget
         # would claim QMainWindow's stretch priority and leave a dead gap beside
@@ -155,10 +172,12 @@ class ImgReaderApp(QMainWindow):
         self.plot_dock = create_plot_dock(self)
         self.view_controls_dock = create_view_controls_dock(self)
         self.cuts_dock = CutsDock(self)
+        self.areas_dock = AreasDock(self)
         self.cut_profile_dock = CutProfileDock(self)
         self.peak_report_dock = PeakReportDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.cut_profile_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cuts_dock)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.areas_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.peak_report_dock)
         self.peak_report_dock.export_csv_clicked.connect(self._on_export_report_csv)
         self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
@@ -167,6 +186,7 @@ class ImgReaderApp(QMainWindow):
             self.plot_dock,
             self.view_controls_dock,
             self.cuts_dock,
+            self.areas_dock,
             self.cut_profile_dock,
             self.peak_report_dock,
         ]
@@ -177,7 +197,7 @@ class ImgReaderApp(QMainWindow):
         # grab it). Generous caps still leave room to drag the panels wider.
         for dock in (self.file_dock, self.view_controls_dock):
             dock.setMaximumWidth(300)
-        for dock in (self.cuts_dock, self.peak_report_dock):
+        for dock in (self.cuts_dock, self.areas_dock, self.peak_report_dock):
             dock.setMaximumWidth(380)
 
         # Prefer the plot dock to be the prominent central area: arrange docks
@@ -185,6 +205,7 @@ class ImgReaderApp(QMainWindow):
             self.splitDockWidget(self.file_dock, self.plot_dock, Qt.Orientation.Horizontal)
             self.splitDockWidget(self.file_dock, self.view_controls_dock, Qt.Orientation.Vertical)
             self.splitDockWidget(self.plot_dock, self.cut_profile_dock, Qt.Orientation.Vertical)
+            self.tabifyDockWidget(self.cuts_dock, self.areas_dock)
             self.tabifyDockWidget(self.cuts_dock, self.peak_report_dock)
             self.cuts_dock.raise_()
             # Narrow left (Files/View Controls) and right (Cuts) columns so the
@@ -220,6 +241,7 @@ class ImgReaderApp(QMainWindow):
         
         # Wire up cuts dock signals
         self._connect_cuts_signals()
+        self._connect_areas_signals()
         
         # Create menu bar for restoring docks
         self._create_menu_bar()
@@ -251,6 +273,14 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.delete_template_clicked.connect(self._on_delete_template_clicked)
         self.cuts_dock.template_selected.connect(self._on_template_selected)
         self.cuts_dock.auto_apply_toggled.connect(self._on_auto_apply_toggled)
+
+    def _connect_areas_signals(self) -> None:
+        """Connect signals from the integrated-areas dock."""
+        self.areas_dock.area_mode_toggled.connect(self._on_area_mode_toggled)
+        self.areas_dock.area_selected.connect(self._on_area_selected)
+        self.areas_dock.delete_area_clicked.connect(self._on_delete_area_clicked)
+        self.areas_dock.area_autocenter_clicked.connect(self._on_area_autocenter_clicked)
+        self.areas_dock.area_trim_clicked.connect(self._on_area_trim_clicked)
 
     def _register_shortcuts(self) -> None:
         """Register hotkeys for deselecting and selecting cuts."""
@@ -604,8 +634,9 @@ class ImgReaderApp(QMainWindow):
             self._remove_preview_line()
             self._set_crosshair_visible(False)
 
-        # Capture the outgoing file's cuts before the list is cleared/repopulated.
+        # Capture the outgoing file's cuts + areas before the lists are repopulated.
         self._store_current_file_cuts()
+        self._store_current_file_areas()
 
         if not os.path.exists(path):
             item = self._find_workspace_item(path)
@@ -619,6 +650,7 @@ class ImgReaderApp(QMainWindow):
             return
 
         self._restore_file_cuts(path)
+        self._restore_file_areas(path)
         self._maybe_auto_apply_template(path)
 
         # Sync the list highlight to the active file without re-triggering handlers.
@@ -671,8 +703,9 @@ class ImgReaderApp(QMainWindow):
         """Serialize the workspace + all files' cuts to disk."""
         if self._restoring_session:
             return
-        # Make sure the live active cuts are captured before serializing.
+        # Make sure the live active cuts + areas are captured before serializing.
         self._store_current_file_cuts()
+        self._store_current_file_areas()
         files = self._workspace_paths()
         keys = {self._normalize_path(p) for p in files}
         cuts = {
@@ -680,10 +713,16 @@ class ImgReaderApp(QMainWindow):
             for path, clist in self._file_cuts.items()
             if self._normalize_path(path) in keys
         }
+        areas = {
+            path: alist
+            for path, alist in self._file_areas.items()
+            if self._normalize_path(path) in keys
+        }
         session = Session(
             files=files,
             active_file=self.current_filepath,
             cuts=cuts,
+            areas=areas,
             templates=self._templates,
             active_template=self._active_template,
             auto_apply_template=self._auto_apply_template,
@@ -707,6 +746,11 @@ class ImgReaderApp(QMainWindow):
                 for path, clist in session.cuts.items()
                 if self._normalize_path(path) in workspace_keys
             }
+            self._file_areas = {
+                path: list(alist)
+                for path, alist in session.areas.items()
+                if self._normalize_path(path) in workspace_keys
+            }
 
             # Restore templates + auto-apply state into the dock.
             self._templates = {name: list(cuts) for name, cuts in session.templates.items()}
@@ -728,6 +772,7 @@ class ImgReaderApp(QMainWindow):
             if active is not None:
                 if self._load_path(active):
                     self._restore_file_cuts(active)
+                    self._restore_file_areas(active)
                     item = self._find_workspace_item(active)
                     if item is not None:
                         block = self.file_list_widget.blockSignals(True)
@@ -1297,10 +1342,13 @@ class ImgReaderApp(QMainWindow):
         self.cut_mode_active = not self.cut_mode_active
 
         if self.cut_mode_active:
-            # Placing a cut and autocut-on-click are mutually exclusive.
+            # Placing a cut, autocut-on-click, and area-on-click are mutually exclusive.
             if self.autocut_mode_active:
                 self.autocut_mode_active = False
                 self.cuts_dock.set_autocut_mode(False)
+            if self.area_mode_active:
+                self.area_mode_active = False
+                self.areas_dock.set_area_mode(False)
             # Clear previous markers
             self._clear_cut_markers()
             self._remove_preview_line()
@@ -1319,8 +1367,8 @@ class ImgReaderApp(QMainWindow):
             self._set_crosshair_visible(False)
     
     def _on_plot_clicked_for_cut(self, event) -> None:
-        """Handle plot clicks when in cut mode or autocut mode."""
-        if not (self.cut_mode_active or self.autocut_mode_active):
+        """Handle plot clicks when in cut mode, autocut mode, or area mode."""
+        if not (self.cut_mode_active or self.autocut_mode_active or self.area_mode_active):
             return
 
         # Get click position in data coordinates
@@ -1332,6 +1380,10 @@ class ImgReaderApp(QMainWindow):
         # Check if click is within image bounds
         width, height = self.vm.image_size
         if not (0 <= x < width and 0 <= y < height):
+            return
+
+        if self.area_mode_active:
+            self._on_integrate_area_click(x, y)
             return
 
         if self.autocut_mode_active:
@@ -1357,7 +1409,10 @@ class ImgReaderApp(QMainWindow):
             return
         self.autocut_mode_active = checked
         if checked:
-            # Cancel plain cut placement if it was active (mutually exclusive).
+            # Cancel plain cut placement / area mode if active (mutually exclusive).
+            if self.area_mode_active:
+                self.area_mode_active = False
+                self.areas_dock.set_area_mode(False)
             if self.cut_mode_active:
                 self.cut_mode_active = False
                 self.cuts_dock.make_cut_btn.setText("Make Cut")
@@ -1423,7 +1478,439 @@ class ImgReaderApp(QMainWindow):
         self._refresh_peak_report()
         self._schedule_session_save()
         self.status_label.setText(f"Autocut: added {len(added)} cut(s) through the peak.")
-    
+
+    # ------------------------------------------------------------------
+    # Integrated area (2-D circle)
+    # ------------------------------------------------------------------
+    def _on_area_mode_toggled(self, checked: bool) -> None:
+        """Toggle area click-mode: click a peak to grow an integration circle."""
+        if checked and not self.vm.model.is_open():
+            QMessageBox.warning(self, "No Image", "Please load an image first.")
+            self.areas_dock.set_area_mode(False)
+            return
+        self.area_mode_active = checked
+        if checked:
+            # Mutually exclusive with plain cut placement and autocut.
+            if self.cut_mode_active:
+                self.cut_mode_active = False
+                self.cuts_dock.make_cut_btn.setText("Make Cut")
+                self._clear_cut_markers()
+            if self.autocut_mode_active:
+                self.autocut_mode_active = False
+                self.cuts_dock.set_autocut_mode(False)
+            self._remove_preview_line()
+            self._set_crosshair_visible(False)
+            if not hasattr(self.image_view.scene, '_cut_click_connected'):
+                self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
+                self.image_view.scene._cut_click_connected = True
+            self.status_label.setText("Integrate Area: click near a peak to grow an integration circle.")
+        else:
+            self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+
+    def _area_r_max(self, cx: float, cy: float) -> int:
+        """Growth cap (pixels): the configured cap, clamped to the nearest image edge."""
+        width, height = self.vm.image_size
+        edge = min(cx, cy, width - 1 - cx, height - 1 - cy)
+        return int(max(8, min(self.AREA_MAX_RADIUS, edge)))
+
+    def _walk_area_center(self, cx: float, cy: float) -> tuple[float, float]:
+        """Snap a click near ``(cx, cy)`` to the brightest pixel, then walk onto the
+        true 2-D peak center. Shared by the initial area click and Auto-center so both
+        seed identically to autocut. Falls back to the snapped point if the walk fails.
+        """
+        data = self.vm.get_data()
+        if data is None:
+            return float(cx), float(cy)
+        width, height = self.vm.image_size
+        cx, cy = snap_to_local_max(data, cx, cy, self.AUTOCUT_SNAP_RADIUS)
+        half = self.AUTOCUT_PROBE_HALF_LEN
+        bin_px, step_px = self._entered_bin_step_pixels(cx - half, cy, cx + half, cy)
+        fit_step = min(max((2.0 * half) / 128.0, 0.5), max(step_px, 0.5))
+        walk = find_peak_2d(
+            cx, cy, self._sample_profile,
+            half_len=half, bin_px=bin_px, fit_step=fit_step,
+            bounds=(width, height), min_points=self.AUTO_CENTER_MIN_POINTS,
+        )
+        if walk is not None:
+            return float(walk.x), float(walk.y)
+        return float(cx), float(cy)
+
+    def _on_integrate_area_click(self, cx: float, cy: float) -> None:
+        """Snap+walk onto the peak, grow the circle to background, and add an area."""
+        data = self.vm.get_data()
+        if data is None:
+            return
+
+        cx, cy = self._walk_area_center(cx, cy)
+        result = expand_radius(data, cx, cy, r_max=self._area_r_max(cx, cy))
+        index = self.areas_dock.areas_list.count()
+        color = self._cut_color_for_index(index)
+        area_data = {
+            'kind': 'circle',
+            'cx': float(result.cx), 'cy': float(result.cy),
+            'radius_px': float(result.radius),
+            'color': color.name(),
+        }
+        self._fill_area_fit(area_data, result.raw, result.net, result.background, result.npix)
+        name = f"Area {index + 1}"
+        # add_area_to_list selects the new row, which builds the editable ROI via
+        # _on_area_selected; the fit dict is already attached above.
+        self.areas_dock.add_area_to_list(name, area_data)
+        self.areas_dock.set_area_color(index, color)
+        self._refresh_peak_report()
+        self._schedule_session_save()
+        self._report_area_status(name, area_data)
+
+    def _fill_area_fit(self, area_data: dict, raw: float, net: float,
+                       background: float, npix: int) -> None:
+        """Attach/refresh the results sub-dict on ``area_data`` (HKL + radius scaling)."""
+        cx = float(area_data['cx'])
+        cy = float(area_data['cy'])
+        r = float(area_data['radius_px'])
+        geom = self.vm.get_slice_geometry()
+        center_hkl = None
+        radius_recip = None
+        if geom is not None:
+            h, k, l = geom.pixel_to_hkl(cx, cy)
+            center_hkl = [float(h), float(k), float(l)]
+            try:
+                _, _, inv_ang_per_px = geom.pixel_step_hkl()
+                radius_recip = float(r * inv_ang_per_px)
+            except Exception:
+                radius_recip = None
+        # Peak height above background at the center pixel (rough, for the report).
+        height = None
+        data = self.vm.get_data()
+        if data is not None:
+            xi, yi = int(round(cx)), int(round(cy))
+            hh, ww = data.shape
+            if 0 <= yi < hh and 0 <= xi < ww and np.isfinite(data[yi, xi]):
+                height = float(data[yi, xi] - background)
+        area_data['fit'] = {
+            'center_px': [cx, cy],
+            'center_hkl': center_hkl,
+            'radius_px': r,
+            'radius_recip': radius_recip,
+            'net': float(net),
+            'raw': float(raw),
+            'background': float(background),
+            'npix': int(npix),
+            'height': height,
+            'method': 'area',
+        }
+
+    def _recompute_area(self, area_data: dict) -> None:
+        """Re-integrate at the area's current (dragged) center/radius, no re-expansion.
+
+        Background is the mean of the annulus just outside the circle so a manually
+        resized circle still reports a sensible background-subtracted net.
+        """
+        data = self.vm.get_data()
+        if data is None:
+            return
+        cx = float(area_data['cx'])
+        cy = float(area_data['cy'])
+        r = float(area_data['radius_px'])
+        raw, npix = disk_sum(data, cx, cy, r)
+        outer_raw, outer_n = disk_sum(data, cx, cy, r + self.AREA_BG_RING)
+        annulus_n = outer_n - npix
+        background = (outer_raw - raw) / annulus_n if annulus_n > 0 else 0.0
+        net = raw - background * npix
+        self._fill_area_fit(area_data, raw, net, background, npix)
+
+    def _report_area_status(self, name: str, area_data: dict) -> None:
+        """Print the area's center + radius + net/raw/background to the status bar."""
+        fit = area_data.get('fit', {})
+        hkl = fit.get('center_hkl')
+        if hkl is not None:
+            where = f"HKL=({hkl[0]:.4f}, {hkl[1]:.4f}, {hkl[2]:.4f})"
+        else:
+            where = f"pixel=({area_data['cx']:.1f}, {area_data['cy']:.1f})"
+        rr = fit.get('radius_recip')
+        r_txt = f"{rr:.4g} 1/Å" if rr is not None else f"{fit.get('radius_px', 0.0):.1f} px"
+        self.status_label.setText(
+            f"{name}: {where}, radius={r_txt}, net={fit.get('net', 0.0):.4g}, "
+            f"raw={fit.get('raw', 0.0):.4g}, bkg={fit.get('background', 0.0):.4g}"
+        )
+
+    # -- Area ROI + overlays -------------------------------------------
+    def _clear_active_area_roi(self) -> None:
+        if self.active_area_roi is not None:
+            self._remove_plot_item(self.active_area_roi)
+            self.active_area_roi = None
+
+    def _build_active_area_roi(self, area_data: dict) -> None:
+        """Draw the selected area as a draggable/resizable pyqtgraph CircleROI."""
+        self._clear_active_area_roi()
+        cx = float(area_data['cx'])
+        cy = float(area_data['cy'])
+        r = float(area_data['radius_px'])
+        color = self._cut_color_from_data(area_data, max(self.active_area_index, 0))
+        roi = pg.CircleROI(
+            [cx - r, cy - r], [2.0 * r, 2.0 * r],
+            pen=pg.mkPen(color, width=2), movable=True, rotatable=False,
+        )
+        roi.setZValue(80)
+        self.active_area_roi = roi
+        # Adding the ROI can emit a region-change; suppress the recompute for the
+        # initial placement so it only fires on genuine user drags/resizes.
+        self._suppress_area_roi_callback = True
+        try:
+            self._add_plot_item(roi)
+        finally:
+            self._suppress_area_roi_callback = False
+        roi.sigRegionChangeFinished.connect(self._on_area_roi_changed)
+
+    def _on_area_roi_changed(self) -> None:
+        """Read the dragged ROI geometry, re-integrate, and refresh the report."""
+        if self._suppress_area_roi_callback:
+            return
+        roi = self.active_area_roi
+        if roi is None or self.active_area_index < 0:
+            return
+        if self.active_area_index >= self.areas_dock.areas_list.count():
+            return
+        pos = roi.pos()
+        size = roi.size()
+        r = float(size[0]) / 2.0
+        cx = float(pos[0]) + r
+        cy = float(pos[1]) + r
+        item = self.areas_dock.areas_list.item(self.active_area_index)
+        if item is None:
+            return
+        area_data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(area_data, dict):
+            return
+        area_data['cx'] = cx
+        area_data['cy'] = cy
+        area_data['radius_px'] = max(r, 1.0)
+        self._recompute_area(area_data)
+        item.setData(Qt.ItemDataRole.UserRole, area_data)
+        self._rebuild_area_overlays()
+        self._refresh_peak_report()
+        self._display_area_radial_profile(item.text(), area_data)
+        self._schedule_session_save()
+        self._report_area_status(item.text(), area_data)
+
+    @staticmethod
+    def _circle_points(cx: float, cy: float, r: float, n: int = 72):
+        theta = np.linspace(0.0, 2.0 * np.pi, n)
+        return cx + r * np.cos(theta), cy + r * np.sin(theta)
+
+    def _clear_area_overlays(self) -> None:
+        if not hasattr(self, "image_view"):
+            return
+        for overlay in self.area_overlays:
+            for key in ('circle', 'label', 'center'):
+                item = overlay.get(key)
+                if item is not None:
+                    self._remove_plot_item(item)
+        self.area_overlays.clear()
+
+    def _rebuild_area_overlays(self) -> None:
+        """Redraw inactive areas as static dashed circles; the active one is the ROI."""
+        if not hasattr(self, "image_view"):
+            return
+        self._clear_area_overlays()
+        for idx in range(self.areas_dock.areas_list.count()):
+            item = self.areas_dock.areas_list.item(idx)
+            if item is None:
+                continue
+            area_data = item.data(Qt.ItemDataRole.UserRole) or {}
+            cx = area_data.get('cx')
+            cy = area_data.get('cy')
+            r = area_data.get('radius_px')
+            if None in (cx, cy, r):
+                continue
+            cx = float(cx)
+            cy = float(cy)
+            r = float(r)
+            is_active = idx == self.active_area_index
+            color = self._cut_color_from_data(area_data, idx)
+            self.areas_dock.set_area_color(idx, color)
+
+            circle = None
+            center = None
+            if not is_active:
+                xs, ys = self._circle_points(cx, cy, r)
+                circle = SelectableCutOverlayLine(
+                    idx, self._on_area_overlay_clicked,
+                    pen=pg.mkPen(color, width=1.8, style=Qt.PenStyle.DashLine),
+                    x=xs, y=ys,
+                )
+                circle.setZValue(1.4)
+                self._add_plot_item(circle)
+                center = self._create_overlay_marker(cx, cy, color, filled=True, size=6.0)
+                if center is not None:
+                    self._bind_overlay_click(center, idx)
+
+            label = pg.TextItem(text=f"A{idx + 1}", color=color)
+            label.setPos(cx + r * 0.7 + 2, cy + r * 0.7 + 2)
+            label.setZValue(3.0)
+            label.setOpacity(0.95 if is_active else 0.75)
+            self._bind_overlay_click(label, idx)
+            self._add_plot_item(label)
+
+            self.area_overlays.append({'circle': circle, 'label': label, 'center': center})
+
+    def _on_area_overlay_clicked(self, index: int) -> None:
+        if 0 <= index < self.areas_dock.areas_list.count():
+            self.areas_dock.areas_list.setCurrentRow(index)
+
+    def _on_area_selected(self, row: int) -> None:
+        """Promote the selected area to the editable ROI; others stay static."""
+        if row < 0 or row >= self.areas_dock.areas_list.count():
+            self.active_area_index = -1
+            self._clear_active_area_roi()
+            self._rebuild_area_overlays()
+            return
+        self.active_area_index = row
+        item = self.areas_dock.areas_list.item(row)
+        area_data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if isinstance(area_data, dict):
+            self._build_active_area_roi(area_data)
+            self._report_area_status(item.text(), area_data)
+            self._display_area_radial_profile(item.text(), area_data)
+        self._rebuild_area_overlays()
+
+    def _active_area_item(self):
+        """The QListWidgetItem + dict for the active area, or ``(None, None)``."""
+        idx = self.active_area_index
+        if idx < 0 or idx >= self.areas_dock.areas_list.count():
+            return None, None
+        item = self.areas_dock.areas_list.item(idx)
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if not isinstance(data, dict):
+            return None, None
+        return item, data
+
+    def _on_area_autocenter_clicked(self) -> None:
+        """Re-center the active circle on the peak (snap+walk), keeping its radius."""
+        item, area_data = self._active_area_item()
+        if item is None:
+            return
+        cx, cy = self._walk_area_center(float(area_data['cx']), float(area_data['cy']))
+        area_data['cx'] = cx
+        area_data['cy'] = cy
+        self._recompute_area(area_data)  # background from the annulus at the fixed radius
+        item.setData(Qt.ItemDataRole.UserRole, area_data)
+        self._build_active_area_roi(area_data)
+        self._rebuild_area_overlays()
+        self._refresh_peak_report()
+        self._display_area_radial_profile(item.text(), area_data)
+        self._schedule_session_save()
+        self._report_area_status(item.text(), area_data)
+
+    def _on_area_trim_clicked(self) -> None:
+        """Reset the active circle's radius to peak + small background, keeping center."""
+        data = self.vm.get_data()
+        item, area_data = self._active_area_item()
+        if item is None or data is None:
+            return
+        cx = float(area_data['cx'])
+        cy = float(area_data['cy'])
+        res = expand_radius(data, cx, cy, r_max=self._area_r_max(cx, cy))
+        area_data['radius_px'] = float(res.radius)
+        self._fill_area_fit(area_data, res.raw, res.net, res.background, res.npix)
+        item.setData(Qt.ItemDataRole.UserRole, area_data)
+        self._build_active_area_roi(area_data)
+        self._rebuild_area_overlays()
+        self._refresh_peak_report()
+        self._display_area_radial_profile(item.text(), area_data)
+        self._schedule_session_save()
+        self._report_area_status(item.text(), area_data)
+
+    def _display_area_radial_profile(self, name: str, area_data: dict) -> None:
+        """Show the active area's per-shell mean intensity vs radius in the profile dock.
+
+        A radial line profile from the center outward: bright at the core, decaying to
+        background. A cyan vertical line marks the chosen radius. X-axis is in 1/Å when
+        the image is HKL-calibrated, else pixels.
+        """
+        data = self.vm.get_data()
+        if data is None:
+            return
+        cx = float(area_data['cx'])
+        cy = float(area_data['cy'])
+        r = float(area_data['radius_px'])
+        # Extend a bit past the circle so the tail into background is visible.
+        r_max = min(self._area_r_max(cx, cy),
+                    max(int(round(r * 1.8)) + self.AREA_BG_RING, int(r) + self.AREA_BG_RING))
+        if r_max < 2:
+            return
+        m = shell_means(data, cx, cy, r_max)
+        radii = np.arange(1, r_max + 1, dtype=float)
+        finite = np.isfinite(m)
+        if not finite.any():
+            return
+        radii = radii[finite]
+        m = m[finite]
+
+        geom = self.vm.get_slice_geometry()
+        inv_ang_per_px = None
+        if geom is not None:
+            try:
+                _, _, inv_ang_per_px = geom.pixel_step_hkl()
+            except Exception:
+                inv_ang_per_px = None
+        if inv_ang_per_px:
+            x = radii * inv_ang_per_px
+            r_x = r * inv_ang_per_px
+            x_label = "Radius (1/Å)"
+        else:
+            x = radii
+            r_x = r
+            x_label = "Radius (px)"
+
+        fit_x = [r_x, r_x]
+        fit_y = [float(np.min(m)), float(np.max(m))]
+        self.cut_profile_dock.update_cut_plot(
+            x, m, x_label, title=f"{name} radial profile", fit_x=fit_x, fit_y=fit_y,
+        )
+
+    def _on_delete_area_clicked(self) -> None:
+        row = self.areas_dock.areas_list.currentRow()
+        if row < 0:
+            return
+        self._clear_active_area_roi()
+        self.active_area_index = -1
+        self.areas_dock.remove_current_area()
+        # Renumber the default "Area N" labels so they stay contiguous.
+        for idx in range(self.areas_dock.areas_list.count()):
+            it = self.areas_dock.areas_list.item(idx)
+            if it is not None and it.text().startswith("Area "):
+                it.setText(f"Area {idx + 1}")
+        self._rebuild_area_overlays()
+        self._refresh_peak_report()
+        self._schedule_session_save()
+
+    # -- Area session persistence --------------------------------------
+    def _collect_current_areas(self) -> list[dict]:
+        areas: list[dict] = []
+        widget = self.areas_dock.areas_list
+        for row in range(widget.count()):
+            item = widget.item(row)
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, dict):
+                areas.append(dict(data))
+        return areas
+
+    def _store_current_file_areas(self) -> None:
+        if self.current_filepath:
+            self._file_areas[self.current_filepath] = self._collect_current_areas()
+
+    def _restore_file_areas(self, path: str) -> None:
+        """Repopulate the areas list for ``path`` (no active ROI until selected)."""
+        self._clear_active_area_roi()
+        self.active_area_index = -1
+        block = self.areas_dock.areas_list.blockSignals(True)
+        self.areas_dock.clear_areas_list()
+        for idx, area_data in enumerate(self._file_areas.get(path, [])):
+            self.areas_dock.add_area_to_list(f"Area {idx + 1}", dict(area_data))
+        self.areas_dock.areas_list.setCurrentRow(-1)
+        self.areas_dock.areas_list.blockSignals(block)
+        self._rebuild_area_overlays()
+
     def _create_cut_from_markers(self) -> None:
         """Create and compute a cut from the two placed markers."""
         if len(self.cut_markers) != 2:
@@ -1854,8 +2341,8 @@ class ImgReaderApp(QMainWindow):
         if not isinstance(fit, dict):
             return {
                 'num': str(index + 1), 'name': name, 'center': '—',
-                'integrated': '—', 'height': '—', 'fwhm': '—',
-                'eta': '—', 'method': '—',
+                'integrated': '—', 'radius': '—', 'raw': '—', 'background': '—',
+                'height': '—', 'fwhm': '—', 'eta': '—', 'method': '—',
             }
         hkl = fit.get('center_hkl')
         if hkl is not None:
@@ -1868,10 +2355,45 @@ class ImgReaderApp(QMainWindow):
             'name': name,
             'center': center,
             'integrated': f"{fit.get('integrated', float('nan')):.4g}",
+            'radius': '—',  # 1-D cut: no circle radius
+            'raw': '—',
+            'background': f"{fit.get('background', float('nan')):.4g}",
             'height': f"{fit.get('height', float('nan')):.4g}",
             'fwhm': f"{fit.get('fwhm', float('nan')):.4g}",
             'eta': f"{fit.get('eta', float('nan')):.3f}",
             'method': str(fit.get('method', '')),
+        }
+
+    def _area_report_row(self, index: int, name: str, fit: dict | None) -> dict:
+        """Build one display row for an integrated-area circle."""
+        if not isinstance(fit, dict):
+            return {
+                'num': str(index + 1), 'name': name, 'center': '—',
+                'integrated': '—', 'radius': '—', 'raw': '—', 'background': '—',
+                'height': '—', 'fwhm': '—', 'eta': '—', 'method': 'area',
+            }
+        hkl = fit.get('center_hkl')
+        if hkl is not None:
+            center = f"({hkl[0]:.4f}, {hkl[1]:.4f}, {hkl[2]:.4f})"
+        else:
+            px = fit.get('center_px') or (float('nan'), float('nan'))
+            center = f"px ({px[0]:.1f}, {px[1]:.1f})"
+        rr = fit.get('radius_recip')
+        radius = f"{rr:.4g}" if rr is not None else f"{fit.get('radius_px', float('nan')):.1f}px"
+        height = fit.get('height')
+        height_s = f"{height:.4g}" if height is not None else '—'
+        return {
+            'num': str(index + 1),
+            'name': name,
+            'center': center,
+            'integrated': f"{fit.get('net', float('nan')):.4g}",
+            'radius': radius,
+            'raw': f"{fit.get('raw', float('nan')):.4g}",
+            'background': f"{fit.get('background', float('nan')):.4g}",
+            'height': height_s,
+            'fwhm': '—',
+            'eta': '—',
+            'method': str(fit.get('method', 'area')),
         }
 
     def _refresh_peak_report(self) -> None:
@@ -1880,17 +2402,34 @@ class ImgReaderApp(QMainWindow):
         if dock is None:
             return
         rows = []
+        n = 0
         for idx in range(self.cuts_dock.cuts_list.count()):
             item = self.cuts_dock.cuts_list.item(idx)
             if item is None:
                 continue
             data = item.data(Qt.ItemDataRole.UserRole)
             fit = data.get('fit') if isinstance(data, dict) else None
-            rows.append(self._peak_report_row(idx, item.text(), fit))
+            rows.append(self._peak_report_row(n, item.text(), fit))
+            n += 1
+        areas_dock = getattr(self, 'areas_dock', None)
+        if areas_dock is not None:
+            for idx in range(areas_dock.areas_list.count()):
+                item = areas_dock.areas_list.item(idx)
+                if item is None:
+                    continue
+                data = item.data(Qt.ItemDataRole.UserRole)
+                fit = data.get('fit') if isinstance(data, dict) else None
+                rows.append(self._area_report_row(n, item.text(), fit))
+                n += 1
         dock.update_rows(rows)
 
     def _on_export_report_csv(self) -> None:
-        """Write the peak report (raw numeric fit values) to a CSV file."""
+        """Write the peak report (raw numeric fit values) to a CSV file.
+
+        Includes both 1-D cut fits and 2-D integrated-area circles; the ``kind``
+        column distinguishes them and area-only fields (radius/raw) stay blank for
+        cuts while cut-only fields (fwhm/eta) stay blank for areas.
+        """
         fitted = []
         for idx in range(self.cuts_dock.cuts_list.count()):
             item = self.cuts_dock.cuts_list.item(idx)
@@ -1899,9 +2438,17 @@ class ImgReaderApp(QMainWindow):
             data = item.data(Qt.ItemDataRole.UserRole)
             fit = data.get('fit') if isinstance(data, dict) else None
             if isinstance(fit, dict):
-                fitted.append((idx, item.text(), fit))
+                fitted.append(("cut", item.text(), fit))
+        for idx in range(self.areas_dock.areas_list.count()):
+            item = self.areas_dock.areas_list.item(idx)
+            if item is None:
+                continue
+            data = item.data(Qt.ItemDataRole.UserRole)
+            fit = data.get('fit') if isinstance(data, dict) else None
+            if isinstance(fit, dict):
+                fitted.append(("area", item.text(), fit))
         if not fitted:
-            self.status_label.setText("Peak report: no fitted cuts to export. Auto-center or split first.")
+            self.status_label.setText("Peak report: nothing fitted to export. Auto-center a cut or integrate an area first.")
             return
 
         default_name = "peak_report.csv"
@@ -1914,30 +2461,35 @@ class ImgReaderApp(QMainWindow):
             return
 
         header = [
-            "cut", "name", "H", "K", "L", "center_px_x", "center_px_y",
-            "integrated", "height", "fwhm_px", "eta", "background", "method",
+            "kind", "name", "H", "K", "L", "center_px_x", "center_px_y",
+            "integrated", "radius_recip_invA", "radius_px", "raw",
+            "height", "fwhm_px", "eta", "background", "method",
         ]
         try:
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(header)
-                for idx, name, fit in fitted:
+                for n, (kind, name, fit) in enumerate(fitted, start=1):
                     hkl = fit.get("center_hkl")
                     px = fit.get("center_px") or (float("nan"), float("nan"))
+                    integrated = fit.get("net", fit.get("integrated", ""))
                     writer.writerow([
-                        idx + 1, name,
+                        kind, name,
                         "" if hkl is None else hkl[0],
                         "" if hkl is None else hkl[1],
                         "" if hkl is None else hkl[2],
                         px[0], px[1],
-                        fit.get("integrated", ""), fit.get("height", ""),
-                        fit.get("fwhm", ""), fit.get("eta", ""),
-                        fit.get("background", ""), fit.get("method", ""),
+                        integrated,
+                        fit.get("radius_recip", ""), fit.get("radius_px", ""),
+                        fit.get("raw", ""),
+                        fit.get("height", ""), fit.get("fwhm", ""),
+                        fit.get("eta", ""), fit.get("background", ""),
+                        fit.get("method", ""),
                     ])
         except OSError as exc:
             QMessageBox.warning(self, "Export failed", f"Could not write the CSV file:\n{exc}")
             return
-        self.status_label.setText(f"Peak report exported: {os.path.basename(path)} ({len(fitted)} cuts).")
+        self.status_label.setText(f"Peak report exported: {os.path.basename(path)} ({len(fitted)} rows).")
 
     # ------------------------------------------------------------------
     # Programmatic cut creation (multi-peak split / autocut)

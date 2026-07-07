@@ -29,6 +29,9 @@ class PeakReportDock(QDockWidget):
         ("Cut", "name"),
         ("Center (H, K, L) / px", "center"),
         ("Integrated", "integrated"),
+        ("Radius (1/Å)", "radius"),
+        ("Raw", "raw"),
+        ("Bkg", "background"),
         ("Height", "height"),
         ("FWHM (px)", "fwhm"),
         ("eta", "eta"),
@@ -76,7 +79,7 @@ class PeakReportDock(QDockWidget):
         for r, row in enumerate(rows):
             for c, (_, key) in enumerate(self.COLUMNS):
                 item = QTableWidgetItem(str(row.get(key, "")))
-                if key in ("integrated", "height", "fwhm", "eta", "num"):
+                if key in ("integrated", "radius", "raw", "background", "height", "fwhm", "eta", "num"):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(r, c, item)
         self.export_btn.setEnabled(any(row.get("center", "—") != "—" for row in rows))
