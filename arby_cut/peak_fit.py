@@ -194,6 +194,7 @@ def find_profile_peaks(
     min_prominence_frac: float = 0.1,
     min_separation: float | None = None,
     max_peaks: int = 12,
+    include_edges: bool = False,
 ) -> list[int]:
     """Indices of peaks along a 1-D profile ``(x, y)``, sorted by position.
 
@@ -202,6 +203,13 @@ def find_profile_peaks(
     and neighbouring peaks must be at least ``min_separation`` apart in ``x``
     (defaults to ~1/50 of the span). ``scipy.signal.find_peaks`` is used when
     available; otherwise a numpy-only local-maxima + greedy NMS fallback is used.
+
+    Both detectors only see *interior* local maxima, so a peak whose maximum sits
+    at the first or last sample (the profile starts or ends already on top of a
+    peak) is invisible to them. Set ``include_edges=True`` to also admit such
+    boundary peaks: an end sample counts as a peak when it is above the same
+    background floor the interior detectors use and does not rise into an
+    interior neighbour.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -225,6 +233,10 @@ def find_profile_peaks(
     idx = _find_peaks_scipy(x, y, prominence, min_separation)
     if idx is None:
         idx = _find_peaks_numpy(x, y, prominence, min_separation)
+
+    if include_edges:
+        floor = float(np.median(y)) + prominence
+        idx = sorted(set(idx) | set(_edge_peaks(x, y, floor, idx, min_separation)))
 
     # Keep the strongest ``max_peaks`` but return them in positional order.
     if len(idx) > max_peaks:
@@ -265,3 +277,25 @@ def _find_peaks_numpy(x, y, prominence, min_separation):
         if all(abs(x[i] - x[j]) > min_separation for j in kept):
             kept.append(i)
     return sorted(kept)
+
+
+def _edge_peaks(x, y, floor, existing, min_separation):
+    """Boundary-sample peaks the interior detectors miss.
+
+    An end sample is a peak when it clears ``floor`` (background gate) and does
+    not rise into its neighbour, i.e. the profile is already on top of a peak at
+    that boundary. Candidates within ``min_separation`` of an already-detected
+    interior peak are dropped, since that peak already represents them.
+    """
+    edges: list[int] = []
+    n = len(y)
+    if n >= 2:
+        if y[0] >= floor and y[0] >= y[1]:
+            edges.append(0)
+        if y[-1] >= floor and y[-1] >= y[-2]:
+            edges.append(n - 1)
+    return [
+        e
+        for e in edges
+        if all(abs(x[e] - x[j]) > min_separation for j in existing)
+    ]

@@ -2603,7 +2603,7 @@ class ImgReaderApp(QMainWindow):
             self.status_label.setText("Split: could not sample the cut profile.")
             return
         t, intensities, ux, uy, line_len = sample
-        peak_idx = find_profile_peaks(t, intensities)
+        peak_idx = find_profile_peaks(t, intensities, include_edges=True)
         if len(peak_idx) < 2:
             self.status_label.setText("Split: fewer than two peaks found; try Auto-center instead.")
             return
