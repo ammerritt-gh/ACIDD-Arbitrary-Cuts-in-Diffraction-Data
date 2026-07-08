@@ -23,13 +23,25 @@ class PeakReportDock(QDockWidget):
 
     export_csv_clicked = Signal()
 
-    # (display header, row-dict key)
-    COLUMNS = [
+    # Full catalog of displayable columns in canonical order: (display header, row-dict key).
+    # The visible subset is chosen via ``set_visible_columns``; the row dicts built by the
+    # main window already carry every key, so any subset can be shown without recomputation.
+    ALL_COLUMNS = [
         ("#", "num"),
         ("Cut", "name"),
         ("Center (H, K, L) / px", "center"),
         ("Integrated", "integrated"),
+        ("Radius", "radius"),
+        ("Raw", "raw"),
+        ("Background", "background"),
+        ("Height", "height"),
+        ("FWHM", "fwhm"),
+        ("Eta", "eta"),
+        ("Method", "method"),
     ]
+
+    # Active (visible) columns; defaults to the slim key set. Replaced by set_visible_columns.
+    DEFAULT_COLUMN_KEYS = ["num", "name", "center", "integrated"]
 
     def __init__(self, parent=None):
         super().__init__("Peak Report", parent)
@@ -41,21 +53,17 @@ class PeakReportDock(QDockWidget):
             | QDockWidget.DockWidgetFeature.DockWidgetClosable
         )
 
+        # Active columns (subset of ALL_COLUMNS), keyed off the default key set.
+        self.COLUMNS = self._columns_for_keys(self.DEFAULT_COLUMN_KEYS)
+
         container = QWidget()
         layout = QVBoxLayout(container)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels([h for h, _ in self.COLUMNS])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
-        header = self.table.horizontalHeader()
-        # Columns size to their content and stay user-draggable; the last column
-        # (Integrated) absorbs surplus width. A horizontal scrollbar appears when
-        # the dock is narrower than the content instead of crushing every column.
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setStretchLastSection(True)
+        self._apply_header_config()
         layout.addWidget(self.table)
 
         btn_layout = QHBoxLayout()
@@ -69,6 +77,36 @@ class PeakReportDock(QDockWidget):
         layout.addLayout(btn_layout)
 
         self.setWidget(container)
+
+    def _columns_for_keys(self, keys) -> list[tuple[str, str]]:
+        """Return (header, key) tuples from ALL_COLUMNS in canonical order.
+
+        Unknown keys are ignored; ``num`` and ``name`` are always kept so the table
+        never renders without an identifier column.
+        """
+        wanted = set(keys) | {"num", "name"}
+        return [(h, k) for (h, k) in self.ALL_COLUMNS if k in wanted]
+
+    def _apply_header_config(self) -> None:
+        """Set column count/labels and the resize behavior for the current COLUMNS."""
+        self.table.setColumnCount(len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels([h for h, _ in self.COLUMNS])
+        header = self.table.horizontalHeader()
+        # Columns size to their content and stay user-draggable; the last column
+        # absorbs surplus width. A horizontal scrollbar appears when the dock is
+        # narrower than the content instead of crushing every column.
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
+
+    def set_visible_columns(self, keys) -> None:
+        """Rebuild the table to show only ``keys`` (canonical order, unknown ignored).
+
+        The caller re-populates rows afterwards (via the main window's refresh).
+        """
+        self.COLUMNS = self._columns_for_keys(keys)
+        self.table.setRowCount(0)
+        self._apply_header_config()
 
     def update_rows(self, rows: list[dict]) -> None:
         """Replace the table contents with ``rows`` (list of display-string dicts)."""

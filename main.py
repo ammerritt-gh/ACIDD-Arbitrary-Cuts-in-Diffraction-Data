@@ -15,14 +15,14 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QSlider, QLineEdit, QRadioButton, QButtonGroup,
     QTextEdit, QFileDialog, QMessageBox, QGroupBox, QFrame, QScrollArea, QMenuBar, QMenu,
     QGraphicsLineItem, QGraphicsRectItem, QGraphicsItem, QAbstractSpinBox, QListWidgetItem,
-    QInputDialog
+    QInputDialog, QDialog
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
 
 from arby_cut import ImgReader
 from arby_cut.view_model import ImgReaderViewModel
-from arby_cut.session import Session, load_session, save_session
+from arby_cut.session import AppConfig, Session, load_session, save_session
 from arby_cut.cut_template import capture_template, apply_template
 from arby_cut.peak_fit import (
     fit_pseudo_voigt,
@@ -40,6 +40,7 @@ from arby_cut.views.areas_dock import AreasDock
 from arby_cut.views.draggable_marker import DraggableMarker
 from arby_cut.views.cut_profile_dock import CutProfileDock
 from arby_cut.views.peak_report_dock import PeakReportDock
+from arby_cut.views.settings_dialog import SettingsDialog
 from arby_cut.views.draggable_cut_line import DraggableCutLine
 
 
@@ -121,6 +122,8 @@ class ImgReaderApp(QMainWindow):
         self._templates: dict[str, list[dict]] = {}
         self._active_template: str | None = None
         self._auto_apply_template = False
+        # User preferences (report columns, new-cut defaults); restored from session.
+        self.app_config = AppConfig()
         # Debounced autosave so rapid edits (drags, spinbox spins) coalesce.
         self._session_save_timer = QTimer(self)
         self._session_save_timer.setSingleShot(True)
@@ -376,6 +379,34 @@ class ImgReaderApp(QMainWindow):
         toggle_fullscreen_action = QAction("Toggle Fullscreen", self)
         toggle_fullscreen_action.triggered.connect(self._toggle_fullscreen)
         view_menu.addAction(toggle_fullscreen_action)
+
+        # Settings menu
+        settings_menu = menubar.addMenu("&Settings")
+        preferences_action = QAction("Preferences…", self)
+        preferences_action.triggered.connect(self._open_settings_dialog)
+        settings_menu.addAction(preferences_action)
+
+    def _open_settings_dialog(self) -> None:
+        """Open the preferences dialog; on Accept, store + apply + persist the config."""
+        dlg = SettingsDialog(self.app_config, self.vm.has_hkl(), self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.app_config = dlg.result_config()
+            self._apply_app_config()
+            self._schedule_session_save()
+
+    def _apply_app_config(self) -> None:
+        """Push the current app config into the docks (report columns + new-cut defaults)."""
+        cfg = self.app_config
+        if getattr(self, 'peak_report_dock', None) is not None:
+            self.peak_report_dock.set_visible_columns(cfg.report_columns)
+            self._refresh_peak_report()
+        # Seed the live cut defaults only when no cut is selected, so we don't stomp a
+        # selected cut's restored units/bin/step. New cuts copy these live values.
+        if getattr(self, 'cuts_dock', None) is not None and self.active_cut_index == -1:
+            units = cfg.default_cut_units
+            if units == 'hkl' and not self.vm.has_hkl():
+                units = 'pixels'
+            self.cuts_dock.set_units(units, cfg.bin_for(units), cfg.step_for(units))
 
     def _restore_dock_layout(self) -> None:
         try:
@@ -726,6 +757,7 @@ class ImgReaderApp(QMainWindow):
             templates=self._templates,
             active_template=self._active_template,
             auto_apply_template=self._auto_apply_template,
+            app_config=self.app_config,
         )
         try:
             save_session(session)
@@ -758,6 +790,10 @@ class ImgReaderApp(QMainWindow):
             self._auto_apply_template = bool(session.auto_apply_template)
             self.cuts_dock.set_templates(sorted(self._templates), self._active_template)
             self.cuts_dock.set_auto_apply(self._auto_apply_template)
+
+            # Restore user preferences (report columns + new-cut defaults) and apply them.
+            self.app_config = session.app_config
+            self._apply_app_config()
 
             active = None
             if session.active_file and os.path.exists(session.active_file) \

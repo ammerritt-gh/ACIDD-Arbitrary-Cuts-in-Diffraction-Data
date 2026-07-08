@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
 
+from arby_cut.views.cut_direction_diagram import make_cut_direction_diagram
+
 
 class CutsDock(QDockWidget):
     """Dock widget for managing cuts in the image."""
@@ -126,12 +128,13 @@ class CutsDock(QDockWidget):
         units_layout.addStretch()
         controls_layout.addLayout(units_layout)
 
-        # Parameters group
+        # Parameters group: the two spinboxes on the left, direction diagram on the right.
+        params_row = QHBoxLayout()
         params_layout = QVBoxLayout()
 
-        # Bin size control (perpendicular to line)
+        # Cut width control: box width PERPENDICULAR to the cut line.
         bin_layout = QHBoxLayout()
-        bin_layout.addWidget(QLabel("Bin size:"))
+        bin_layout.addWidget(QLabel("Cut width (⊥):"))
         self.bin_size_spin = QDoubleSpinBox()
         self.bin_size_spin.setRange(0.1, 1000.0)
         self.bin_size_spin.setValue(1.0)
@@ -139,27 +142,33 @@ class CutsDock(QDockWidget):
         self.bin_size_spin.setDecimals(2)
         self.bin_size_spin.setSuffix(" px")
         self.bin_size_spin.setToolTip(
-            "Integration-box width perpendicular to the cut line.\n"
+            "Integration-box width perpendicular (⊥) to the cut line.\n"
             "Integration is done in pixel space with 5x5 sub-pixel sampling, so "
             "fractional-pixel (sub-r.l.u.) widths and off-diagonal boxes are supported."
         )
         bin_layout.addWidget(self.bin_size_spin)
         params_layout.addLayout(bin_layout)
 
-        # Step size control (parallel to line)
+        # Step control: spacing ALONG the cut line between integration boxes.
         step_layout = QHBoxLayout()
-        step_layout.addWidget(QLabel("Step size:"))
+        step_layout.addWidget(QLabel("Step along cut (∥):"))
         self.step_size_spin = QDoubleSpinBox()
         self.step_size_spin.setRange(0.1, 1000.0)
         self.step_size_spin.setValue(1.0)
         self.step_size_spin.setSingleStep(0.1)
         self.step_size_spin.setDecimals(2)
         self.step_size_spin.setSuffix(" px")
-        self.step_size_spin.setToolTip("Distance between integration boxes along the cut line")
+        self.step_size_spin.setToolTip(
+            "Distance between integration boxes along (∥) the cut line."
+        )
         step_layout.addWidget(self.step_size_spin)
         params_layout.addLayout(step_layout)
 
-        controls_layout.addLayout(params_layout)
+        params_row.addLayout(params_layout)
+        params_row.addStretch()
+        params_row.addWidget(make_cut_direction_diagram(), 0, Qt.AlignmentFlag.AlignVCenter)
+
+        controls_layout.addLayout(params_row)
         controls_group.setLayout(controls_layout)
         layout.addWidget(controls_group)
 
