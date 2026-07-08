@@ -7,7 +7,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
     QPushButton, QGroupBox, QDoubleSpinBox, QListWidget, QListWidgetItem,
-    QCheckBox, QRadioButton, QButtonGroup, QComboBox
+    QCheckBox, QRadioButton, QButtonGroup, QComboBox, QMenu
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
@@ -26,6 +26,7 @@ class CutsDock(QDockWidget):
     split_peaks_clicked = Signal()
     autocut_mode_toggled = Signal(bool)
     cut_selected = Signal(int)  # index of selected cut
+    rename_cut_requested = Signal(int)  # row index to rename
     bin_size_changed = Signal(float)
     step_size_changed = Signal(float)
     fix_horizontal_changed = Signal(bool)
@@ -184,6 +185,8 @@ class CutsDock(QDockWidget):
 
         self.cuts_list = QListWidget()
         self.cuts_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.cuts_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.cuts_list.customContextMenuRequested.connect(self._on_cut_list_context_menu)
         list_layout.addWidget(self.cuts_list)
 
         btn_layout = QHBoxLayout()
@@ -246,6 +249,18 @@ class CutsDock(QDockWidget):
         self.delete_cut_btn.setEnabled(row >= 0)
         if row >= 0:
             self.cut_selected.emit(row)
+
+    def _on_cut_list_context_menu(self, pos):
+        """Right-click menu on the cuts list: rename the clicked cut."""
+        item = self.cuts_list.itemAt(pos)
+        if item is None:
+            return
+        row = self.cuts_list.row(item)
+        menu = QMenu(self.cuts_list)
+        rename_action = menu.addAction("Rename…")
+        chosen = menu.exec(self.cuts_list.mapToGlobal(pos))
+        if chosen is rename_action:
+            self.rename_cut_requested.emit(row)
 
     def _create_endpoints_group(self) -> QGroupBox:
         """Group for reading/setting the cut endpoints in HKL (shown in HKL mode)."""

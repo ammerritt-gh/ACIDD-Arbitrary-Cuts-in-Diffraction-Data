@@ -192,6 +192,7 @@ class ImgReaderApp(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.areas_dock)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.peak_report_dock)
         self.peak_report_dock.export_csv_clicked.connect(self._on_export_report_csv)
+        self.peak_report_dock.rename_requested.connect(self._on_report_rename_requested)
         self.image_view.getView().sigRangeChanged.connect(self._on_view_range_changed)
         self._dock_widgets = [
             self.file_dock,
@@ -274,6 +275,7 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
         self.cuts_dock.cut_selected.connect(self._on_cut_selected)
+        self.cuts_dock.rename_cut_requested.connect(self._on_rename_cut_requested)
         self.cuts_dock.fix_horizontal_changed.connect(self._on_fix_horizontal_changed)
         self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
         self.cuts_dock.fix_longitudinal_changed.connect(self._on_fix_longitudinal_changed)
@@ -292,6 +294,7 @@ class ImgReaderApp(QMainWindow):
         """Connect signals from the integrated-areas dock."""
         self.areas_dock.area_mode_toggled.connect(self._on_area_mode_toggled)
         self.areas_dock.area_selected.connect(self._on_area_selected)
+        self.areas_dock.rename_area_requested.connect(self._on_rename_area_requested)
         self.areas_dock.delete_area_clicked.connect(self._on_delete_area_clicked)
         self.areas_dock.area_autocenter_clicked.connect(self._on_area_autocenter_clicked)
         self.areas_dock.area_trim_clicked.connect(self._on_area_trim_clicked)
@@ -714,6 +717,87 @@ class ImgReaderApp(QMainWindow):
         self._schedule_session_save()
 
     # ------------------------------------------------------------------
+    # Stable numbering + display labels for cuts/areas
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _next_number(list_widget) -> int:
+        """Next stable identifier (max existing ``num`` + 1) for a cut/area list.
+
+        The identifier is stored in each item's dict and never changes once
+        assigned, so a rename or reorder preserves it. Deleted numbers are not
+        reused per se, but a gap left by a deletion can be filled by a later
+        addition once it is no longer the maximum.
+        """
+        best = 0
+        for row in range(list_widget.count()):
+            item = list_widget.item(row)
+            if item is None:
+                continue
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, dict) and isinstance(data.get('num'), int):
+                best = max(best, data['num'])
+        return best + 1
+
+    @staticmethod
+    def _ensure_numbers(dicts: list[dict]) -> None:
+        """In-place: migrate legacy dicts, giving each a stable ``num``/``name``.
+
+        Dicts loaded from older sessions (or templates) have no ``num``; assign
+        them numbers above the current maximum so existing identifiers are kept.
+        """
+        nums = [d['num'] for d in dicts if isinstance(d.get('num'), int)]
+        nxt = (max(nums) + 1) if nums else 1
+        for d in dicts:
+            if not isinstance(d.get('num'), int):
+                d['num'] = nxt
+                nxt += 1
+            d.setdefault('name', '')
+
+    @staticmethod
+    def _label_for(kind: str, data: dict) -> str:
+        """Display label ``"<num>: <name>"`` when named, else ``"<Kind> <num>"``."""
+        num = data.get('num')
+        name = str(data.get('name') or '').strip()
+        if name:
+            return f"{num}: {name}" if num is not None else name
+        return f"{kind} {num}" if num is not None else kind
+
+    def _cut_label(self, data: dict) -> str:
+        return self._label_for("Cut", data)
+
+    def _area_label(self, data: dict) -> str:
+        return self._label_for("Area", data)
+
+    def _cut_direction(self, data: dict, coords) -> tuple[str, int | None]:
+        """Describe a cut's orientation for the report as ``(label, angle_deg)``.
+
+        Fixed modes report their letter (``H``/``V`` screen, ``L``/``T`` radial)
+        or, for a U/V crystal lock, the Miller axis letter (``H``/``K``/``L``).
+        An unlocked cut reports its raw screen angle from +X folded to 0-180 deg.
+        ``angle_deg`` is the integer degrees for the CSV (``None`` for a fixed
+        mode, which has no numeric angle to report).
+        """
+        if data.get('fix_horizontal'):
+            return "H", None
+        if data.get('fix_vertical'):
+            return "V", None
+        if data.get('fix_longitudinal'):
+            return "L", None
+        if data.get('fix_transverse'):
+            return "T", None
+        if data.get('fix_u') or data.get('fix_v'):
+            geom = self.vm.get_slice_geometry()
+            axes = geom.inplane_axis_dirs() if geom is not None else None
+            if axes is not None:
+                _, _, u_index, v_index = axes
+                return 'HKL'[u_index if data.get('fix_u') else v_index], None
+            return ("U" if data.get('fix_u') else "V"), None
+        # Unlocked: raw screen angle from +X, folded to 0-180 (a line is undirected).
+        x1, y1, x2, y2 = coords
+        deg = int(round(float(np.degrees(np.arctan2(y2 - y1, x2 - x1))))) % 180
+        return f"{deg}°", deg
+
+    # ------------------------------------------------------------------
     # Session persistence
     # ------------------------------------------------------------------
     def _collect_current_cuts(self) -> list[dict]:
@@ -736,9 +820,10 @@ class ImgReaderApp(QMainWindow):
         """Repopulate the cuts list from the stored cuts for ``path``."""
         self.cuts_dock.clear_cuts_list()
         self.active_cut_index = -1
-        stored = self._file_cuts.get(path, [])
-        for idx, cut_data in enumerate(stored):
-            self.cuts_dock.add_cut_to_list(f"Cut {idx + 1}", dict(cut_data))
+        stored = [dict(c) for c in self._file_cuts.get(path, [])]
+        self._ensure_numbers(stored)
+        for cut_data in stored:
+            self.cuts_dock.add_cut_to_list(self._cut_label(cut_data), cut_data)
         # add_cut_to_list selects each item as it is added; leave no cut active so
         # the restored cuts render as static overlays until the user picks one.
         self._clear_active_cut_selection()
@@ -897,7 +982,9 @@ class ImgReaderApp(QMainWindow):
         for idx, cut_data in enumerate(cut_data_list):
             if not cut_data.get("color"):
                 cut_data["color"] = self._cut_color_for_index(idx).name()
-            self.cuts_dock.add_cut_to_list(f"Cut {idx + 1}", cut_data)
+            cut_data['num'] = self._next_number(self.cuts_dock.cuts_list)
+            cut_data.setdefault('name', '')
+            self.cuts_dock.add_cut_to_list(self._cut_label(cut_data), cut_data)
         # Leave no cut active; render the applied cuts as overlays.
         self._clear_active_cut_selection()
         self._store_current_file_cuts()
@@ -1606,12 +1693,14 @@ class ImgReaderApp(QMainWindow):
         color = self._cut_color_for_index(index)
         area_data = {
             'kind': 'circle',
+            'num': self._next_number(self.areas_dock.areas_list),
+            'name': '',
             'cx': float(result.cx), 'cy': float(result.cy),
             'radius_px': float(result.radius),
             'color': color.name(),
         }
         self._fill_area_fit(area_data, result.raw, result.net, result.background, result.npix)
-        name = f"Area {index + 1}"
+        name = self._area_label(area_data)
         # add_area_to_list selects the new row, which builds the editable ROI via
         # _on_area_selected; the fit dict is already attached above.
         self.areas_dock.add_area_to_list(name, area_data)
@@ -1651,6 +1740,7 @@ class ImgReaderApp(QMainWindow):
             'radius_px': r,
             'radius_recip': radius_recip,
             'net': float(net),
+            'net_err': float(np.sqrt(max(float(raw), 0.0))),  # Poisson counting error
             'raw': float(raw),
             'background': float(background),
             'npix': int(npix),
@@ -1934,11 +2024,8 @@ class ImgReaderApp(QMainWindow):
         self._clear_active_area_roi()
         self.active_area_index = -1
         self.areas_dock.remove_current_area()
-        # Renumber the default "Area N" labels so they stay contiguous.
-        for idx in range(self.areas_dock.areas_list.count()):
-            it = self.areas_dock.areas_list.item(idx)
-            if it is not None and it.text().startswith("Area "):
-                it.setText(f"Area {idx + 1}")
+        # Numbers are stable identifiers, not positions: leave the remaining
+        # areas' labels (and any custom names) untouched after a deletion.
         self._rebuild_area_overlays()
         self._refresh_peak_report()
         self._schedule_session_save()
@@ -1964,8 +2051,10 @@ class ImgReaderApp(QMainWindow):
         self.active_area_index = -1
         block = self.areas_dock.areas_list.blockSignals(True)
         self.areas_dock.clear_areas_list()
-        for idx, area_data in enumerate(self._file_areas.get(path, [])):
-            self.areas_dock.add_area_to_list(f"Area {idx + 1}", dict(area_data))
+        stored = [dict(a) for a in self._file_areas.get(path, [])]
+        self._ensure_numbers(stored)
+        for area_data in stored:
+            self.areas_dock.add_area_to_list(self._area_label(area_data), area_data)
         self.areas_dock.areas_list.setCurrentRow(-1)
         self.areas_dock.areas_list.blockSignals(block)
         self._rebuild_area_overlays()
@@ -2004,8 +2093,9 @@ class ImgReaderApp(QMainWindow):
         # Add to cuts list
         new_index = self.cuts_dock.cuts_list.count()
         cut_color = self._cut_color_for_index(new_index)
-        cut_name = f"Cut {new_index + 1}"
         cut_data = {
+            'num': self._next_number(self.cuts_dock.cuts_list),
+            'name': '',
             'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
             'bin_size': self.cuts_dock.get_bin_size(),
             'step_size': self.cuts_dock.get_step_size(),
@@ -2018,6 +2108,7 @@ class ImgReaderApp(QMainWindow):
             'fix_u': self.fix_u,
             'fix_v': self.fix_v,
         }
+        cut_name = self._cut_label(cut_data)
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
         self.cuts_dock.set_cut_color(new_index, cut_color)
         self.active_cut_index = new_index
@@ -2404,24 +2495,32 @@ class ImgReaderApp(QMainWindow):
         if geom is not None:
             h, k, l = geom.pixel_to_hkl(cx, cy)
             center_hkl = [float(h), float(k), float(l)]
+        direction, angle_deg = self._cut_direction(data, coords)
         data['fit'] = {
             'center_px': [float(cx), float(cy)],
             'center_hkl': center_hkl,
+            'direction': direction,
+            'angle_deg': angle_deg,
             'integrated': float(pseudo_voigt_area(fit.height, fit.fwhm, fit.eta)),
             'height': float(fit.height),
             'fwhm': float(fit.fwhm),
             'eta': float(fit.eta),
             'background': float(fit.background),
+            'center_err': float(fit.center_err),
+            'height_err': float(fit.height_err),
+            'fwhm_err': float(fit.fwhm_err),
+            'eta_err': float(fit.eta_err),
+            'background_err': float(fit.background_err),
             'method': fit.method,
         }
         item.setData(Qt.ItemDataRole.UserRole, data)
         self._schedule_session_save()
 
-    def _peak_report_row(self, index: int, name: str, fit: dict | None) -> dict:
+    def _peak_report_row(self, num: int, name: str, fit: dict | None) -> dict:
         """Build one display row (all strings) for the peak-report table."""
         if not isinstance(fit, dict):
             return {
-                'num': str(index + 1), 'name': name, 'center': '—',
+                'num': str(num), 'name': name, 'center': '—', 'direction': '—',
                 'integrated': '—', 'radius': '—', 'raw': '—', 'background': '—',
                 'height': '—', 'fwhm': '—', 'eta': '—', 'method': '—',
             }
@@ -2432,9 +2531,10 @@ class ImgReaderApp(QMainWindow):
             px = fit.get('center_px') or (float('nan'), float('nan'))
             center = f"px ({px[0]:.1f}, {px[1]:.1f})"
         return {
-            'num': str(index + 1),
+            'num': str(num),
             'name': name,
             'center': center,
+            'direction': str(fit.get('direction', '—')),
             'integrated': f"{fit.get('integrated', float('nan')):.4g}",
             'radius': '—',  # 1-D cut: no circle radius
             'raw': '—',
@@ -2445,11 +2545,11 @@ class ImgReaderApp(QMainWindow):
             'method': str(fit.get('method', '')),
         }
 
-    def _area_report_row(self, index: int, name: str, fit: dict | None) -> dict:
+    def _area_report_row(self, num: int, name: str, fit: dict | None) -> dict:
         """Build one display row for an integrated-area circle."""
         if not isinstance(fit, dict):
             return {
-                'num': str(index + 1), 'name': name, 'center': '—',
+                'num': str(num), 'name': name, 'center': '—', 'direction': '—',
                 'integrated': '—', 'radius': '—', 'raw': '—', 'background': '—',
                 'height': '—', 'fwhm': '—', 'eta': '—', 'method': 'area',
             }
@@ -2464,9 +2564,10 @@ class ImgReaderApp(QMainWindow):
         height = fit.get('height')
         height_s = f"{height:.4g}" if height is not None else '—'
         return {
-            'num': str(index + 1),
+            'num': str(num),
             'name': name,
             'center': center,
+            'direction': '—',  # areas are circles: no direction
             'integrated': f"{fit.get('net', float('nan')):.4g}",
             'radius': radius,
             'raw': f"{fit.get('raw', float('nan')):.4g}",
@@ -2483,15 +2584,15 @@ class ImgReaderApp(QMainWindow):
         if dock is None:
             return
         rows = []
-        n = 0
         for idx in range(self.cuts_dock.cuts_list.count()):
             item = self.cuts_dock.cuts_list.item(idx)
             if item is None:
                 continue
             data = item.data(Qt.ItemDataRole.UserRole)
             fit = data.get('fit') if isinstance(data, dict) else None
-            rows.append(self._peak_report_row(n, item.text(), fit))
-            n += 1
+            num = data.get('num', idx + 1) if isinstance(data, dict) else idx + 1
+            name = (str(data.get('name') or '') if isinstance(data, dict) else '') or f"Cut {num}"
+            rows.append(self._peak_report_row(num, name, fit))
         areas_dock = getattr(self, 'areas_dock', None)
         if areas_dock is not None:
             for idx in range(areas_dock.areas_list.count()):
@@ -2500,9 +2601,52 @@ class ImgReaderApp(QMainWindow):
                     continue
                 data = item.data(Qt.ItemDataRole.UserRole)
                 fit = data.get('fit') if isinstance(data, dict) else None
-                rows.append(self._area_report_row(n, item.text(), fit))
-                n += 1
+                num = data.get('num', idx + 1) if isinstance(data, dict) else idx + 1
+                name = (str(data.get('name') or '') if isinstance(data, dict) else '') or f"Area {num}"
+                rows.append(self._area_report_row(num, name, fit))
         dock.update_rows(rows)
+
+    def _rename_list_item(self, list_widget, row: int, label_fn) -> None:
+        """Prompt for a new custom name on the item at ``row`` and relabel it.
+
+        The stable ``num`` is preserved and shown in the prompt; only the ``name``
+        changes. Refreshes the report and schedules a session save.
+        """
+        item = list_widget.item(row)
+        if item is None:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(data, dict):
+            return
+        num = data.get('num')
+        prompt = f"Name for #{num}:" if num is not None else "Name:"
+        text, ok = QInputDialog.getText(
+            self, "Rename", prompt, text=str(data.get('name') or '')
+        )
+        if not ok:
+            return
+        data['name'] = text.strip()
+        # Write the dict back: item.data() may hand back a copy, so mutating it in
+        # place is not guaranteed to reach the stored payload (report + session save
+        # both re-read it from UserRole).
+        item.setData(Qt.ItemDataRole.UserRole, data)
+        item.setText(label_fn(data))
+        self._refresh_peak_report()
+        self._schedule_session_save()
+
+    def _on_rename_cut_requested(self, row: int) -> None:
+        self._rename_list_item(self.cuts_dock.cuts_list, row, self._cut_label)
+
+    def _on_rename_area_requested(self, row: int) -> None:
+        self._rename_list_item(self.areas_dock.areas_list, row, self._area_label)
+
+    def _on_report_rename_requested(self, row: int) -> None:
+        """Map a report-table row (cuts listed first, then areas) to its list item."""
+        cut_count = self.cuts_dock.cuts_list.count()
+        if row < cut_count:
+            self._on_rename_cut_requested(row)
+        else:
+            self._on_rename_area_requested(row - cut_count)
 
     def _on_export_report_csv(self) -> None:
         """Write the peak report (raw numeric fit values) to a CSV file.
@@ -2512,22 +2656,18 @@ class ImgReaderApp(QMainWindow):
         cuts while cut-only fields (fwhm/eta) stay blank for areas.
         """
         fitted = []
-        for idx in range(self.cuts_dock.cuts_list.count()):
-            item = self.cuts_dock.cuts_list.item(idx)
-            if item is None:
-                continue
-            data = item.data(Qt.ItemDataRole.UserRole)
-            fit = data.get('fit') if isinstance(data, dict) else None
-            if isinstance(fit, dict):
-                fitted.append(("cut", item.text(), fit))
-        for idx in range(self.areas_dock.areas_list.count()):
-            item = self.areas_dock.areas_list.item(idx)
-            if item is None:
-                continue
-            data = item.data(Qt.ItemDataRole.UserRole)
-            fit = data.get('fit') if isinstance(data, dict) else None
-            if isinstance(fit, dict):
-                fitted.append(("area", item.text(), fit))
+        for kind, list_widget in (("cut", self.cuts_dock.cuts_list),
+                                  ("area", self.areas_dock.areas_list)):
+            for idx in range(list_widget.count()):
+                item = list_widget.item(idx)
+                if item is None:
+                    continue
+                data = item.data(Qt.ItemDataRole.UserRole)
+                fit = data.get('fit') if isinstance(data, dict) else None
+                if isinstance(fit, dict):
+                    num = data.get('num', idx + 1)
+                    name = str(data.get('name') or '')
+                    fitted.append((kind, num, name, fit))
         if not fitted:
             self.status_label.setText("Peak report: nothing fitted to export. Auto-center a cut or integrate an area first.")
             return
@@ -2541,30 +2681,46 @@ class ImgReaderApp(QMainWindow):
         if not path:
             return
 
+        def blank_nan(v):
+            """Write '' for missing/non-finite values instead of the literal 'nan'."""
+            try:
+                return "" if v is None or not np.isfinite(float(v)) else v
+            except (TypeError, ValueError):
+                return "" if v is None else v
+
         header = [
-            "kind", "name", "H", "K", "L", "center_px_x", "center_px_y",
-            "integrated", "radius_recip_invA", "radius_px", "raw",
-            "height", "fwhm_px", "eta", "background", "method",
+            "kind", "num", "name", "direction", "angle_deg",
+            "H", "K", "L", "center_px_x", "center_px_y", "center_err_xunit",
+            "integrated", "integrated_err",
+            "radius_recip_invA", "radius_px", "raw",
+            "height", "height_err", "fwhm_px", "fwhm_err",
+            "eta", "eta_err", "background", "background_err", "method",
         ]
         try:
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(header)
-                for n, (kind, name, fit) in enumerate(fitted, start=1):
+                for kind, num, name, fit in fitted:
                     hkl = fit.get("center_hkl")
                     px = fit.get("center_px") or (float("nan"), float("nan"))
                     integrated = fit.get("net", fit.get("integrated", ""))
+                    # Integrated error: areas carry a Poisson 'net_err'; peak-area
+                    # error for cuts has no closed form, so it stays blank.
+                    integrated_err = blank_nan(fit.get("net_err", ""))
                     writer.writerow([
-                        kind, name,
+                        kind, num, name,
+                        fit.get("direction", ""), blank_nan(fit.get("angle_deg", "")),
                         "" if hkl is None else hkl[0],
                         "" if hkl is None else hkl[1],
                         "" if hkl is None else hkl[2],
-                        px[0], px[1],
-                        integrated,
+                        px[0], px[1], blank_nan(fit.get("center_err", "")),
+                        integrated, integrated_err,
                         fit.get("radius_recip", ""), fit.get("radius_px", ""),
                         fit.get("raw", ""),
-                        fit.get("height", ""), fit.get("fwhm", ""),
-                        fit.get("eta", ""), fit.get("background", ""),
+                        fit.get("height", ""), blank_nan(fit.get("height_err", "")),
+                        fit.get("fwhm", ""), blank_nan(fit.get("fwhm_err", "")),
+                        fit.get("eta", ""), blank_nan(fit.get("eta_err", "")),
+                        fit.get("background", ""), blank_nan(fit.get("background_err", "")),
                         fit.get("method", ""),
                     ])
         except OSError as exc:
@@ -2614,6 +2770,8 @@ class ImgReaderApp(QMainWindow):
         new_index = self.cuts_dock.cuts_list.count()
         color = self._cut_color_for_index(new_index)
         cut_data = {
+            'num': self._next_number(self.cuts_dock.cuts_list),
+            'name': name or '',
             'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
             'bin_size': template.get('bin_size', self.cuts_dock.get_bin_size()),
             'step_size': template.get('step_size', self.cuts_dock.get_step_size()),
@@ -2626,7 +2784,7 @@ class ImgReaderApp(QMainWindow):
             'fix_u': template.get('fix_u', False),
             'fix_v': template.get('fix_v', False),
         }
-        self.cuts_dock.add_cut_to_list(name or f"Cut {new_index + 1}", cut_data)
+        self.cuts_dock.add_cut_to_list(self._cut_label(cut_data), cut_data)
         self.cuts_dock.set_cut_color(new_index, color)
         self._store_cut_fit(new_index, coords, fit)
         return new_index

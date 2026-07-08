@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
-    QPushButton, QListWidget, QListWidgetItem, QLabel,
+    QPushButton, QListWidget, QListWidgetItem, QLabel, QMenu,
 )
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
@@ -21,6 +21,7 @@ class AreasDock(QDockWidget):
 
     area_mode_toggled = Signal(bool)
     area_selected = Signal(int)     # row of the selected area
+    rename_area_requested = Signal(int)  # row index to rename
     delete_area_clicked = Signal()
     area_autocenter_clicked = Signal()
     area_trim_clicked = Signal()
@@ -91,6 +92,8 @@ class AreasDock(QDockWidget):
 
         self.areas_list = QListWidget()
         self.areas_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.areas_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.areas_list.customContextMenuRequested.connect(self._on_area_list_context_menu)
         list_layout.addWidget(self.areas_list)
 
         btn_layout = QHBoxLayout()
@@ -117,6 +120,18 @@ class AreasDock(QDockWidget):
         self.trim_btn.setEnabled(enabled)
         if enabled:
             self.area_selected.emit(row)
+
+    def _on_area_list_context_menu(self, pos) -> None:
+        """Right-click menu on the areas list: rename the clicked area."""
+        item = self.areas_list.itemAt(pos)
+        if item is None:
+            return
+        row = self.areas_list.row(item)
+        menu = QMenu(self.areas_list)
+        rename_action = menu.addAction("Rename…")
+        chosen = menu.exec(self.areas_list.mapToGlobal(pos))
+        if chosen is rename_action:
+            self.rename_area_requested.emit(row)
 
     def set_area_mode(self, active: bool) -> None:
         """Set the toggle state without emitting ``area_mode_toggled``."""

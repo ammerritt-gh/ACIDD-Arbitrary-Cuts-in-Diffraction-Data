@@ -19,10 +19,10 @@ SESSION_VERSION = 1
 # Column keys the Peak Report can display, in canonical order. The dialog and dock
 # both validate against this set; unknown keys in a persisted config are ignored.
 REPORT_COLUMN_KEYS = [
-    "num", "name", "center", "integrated", "radius",
-    "raw", "background", "height", "fwhm", "eta", "method",
+    "num", "name", "center", "direction", "integrated", "radius",
+    "raw", "background", "height", "fwhm", "eta",
 ]
-DEFAULT_REPORT_COLUMNS = ["num", "name", "center", "integrated"]
+DEFAULT_REPORT_COLUMNS = ["num", "name", "center", "direction", "integrated"]
 
 
 # Fallback defaults for the new-cut width (perpendicular) and step (along), per mode.

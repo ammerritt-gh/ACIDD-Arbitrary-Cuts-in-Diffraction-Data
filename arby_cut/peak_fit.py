@@ -61,6 +61,13 @@ class PeakFit:
     background: float
     ok: bool
     method: str  # 'pseudo_voigt' (converged fit) or 'estimate' (numpy fallback)
+    # 1-sigma standard errors on each fitted parameter, in the ``x`` units passed
+    # in. NaN when unavailable (numpy 'estimate' fallback or a singular covariance).
+    center_err: float = float("nan")
+    height_err: float = float("nan")
+    fwhm_err: float = float("nan")
+    eta_err: float = float("nan")
+    background_err: float = float("nan")
 
     def curve(self, xq) -> np.ndarray:
         """Evaluate the fitted model (peak + background) at ``xq``."""
@@ -151,7 +158,7 @@ def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
     if err is not None and np.all(np.isfinite(err)) and np.all(err > 0):
         sigma = err
     try:
-        popt, _ = curve_fit(
+        popt, pcov = curve_fit(
             model, x, y, p0=p0, bounds=bounds, sigma=sigma,
             absolute_sigma=sigma is not None, maxfev=8000,
         )
@@ -161,7 +168,17 @@ def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
     height, center, fwhm, eta, bg = (float(v) for v in popt)
     if not (math.isfinite(center) and fwhm > 0 and math.isfinite(height)):
         return guess
-    return PeakFit(center, height, fwhm, eta, bg, True, "pseudo_voigt")
+    # 1-sigma standard errors from the covariance diagonal; NaN for any
+    # non-finite/negative entry (a singular or poorly-conditioned covariance).
+    with np.errstate(invalid="ignore"):
+        diag = np.diag(np.asarray(pcov, dtype=float))
+        perr = np.sqrt(np.where(np.isfinite(diag) & (diag >= 0.0), diag, np.nan))
+    h_err, c_err, w_err, e_err, bg_err = (float(v) for v in perr)
+    return PeakFit(
+        center, height, fwhm, eta, bg, True, "pseudo_voigt",
+        center_err=c_err, height_err=h_err, fwhm_err=w_err,
+        eta_err=e_err, background_err=bg_err,
+    )
 
 
 def _robust_noise(y: np.ndarray) -> float:

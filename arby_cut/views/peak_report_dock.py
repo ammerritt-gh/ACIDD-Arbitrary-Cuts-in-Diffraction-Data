@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QAbstractItemView,
     QHeaderView,
+    QMenu,
 )
 from PySide6.QtCore import Qt, Signal
 
@@ -22,6 +23,7 @@ class PeakReportDock(QDockWidget):
     """
 
     export_csv_clicked = Signal()
+    rename_requested = Signal(int)  # table row the user asked to rename
 
     # Full catalog of displayable columns in canonical order: (display header, row-dict key).
     # The visible subset is chosen via ``set_visible_columns``; the row dicts built by the
@@ -30,6 +32,7 @@ class PeakReportDock(QDockWidget):
         ("#", "num"),
         ("Cut", "name"),
         ("Center (H, K, L) / px", "center"),
+        ("Direction", "direction"),
         ("Integrated", "integrated"),
         ("Radius", "radius"),
         ("Raw", "raw"),
@@ -37,11 +40,10 @@ class PeakReportDock(QDockWidget):
         ("Height", "height"),
         ("FWHM", "fwhm"),
         ("Eta", "eta"),
-        ("Method", "method"),
     ]
 
     # Active (visible) columns; defaults to the slim key set. Replaced by set_visible_columns.
-    DEFAULT_COLUMN_KEYS = ["num", "name", "center", "integrated"]
+    DEFAULT_COLUMN_KEYS = ["num", "name", "center", "direction", "integrated"]
 
     def __init__(self, parent=None):
         super().__init__("Peak Report", parent)
@@ -63,6 +65,8 @@ class PeakReportDock(QDockWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
         self._apply_header_config()
         layout.addWidget(self.table)
 
@@ -77,6 +81,18 @@ class PeakReportDock(QDockWidget):
         layout.addLayout(btn_layout)
 
         self.setWidget(container)
+
+    def _on_table_context_menu(self, pos) -> None:
+        """Right-click menu on a report row: request a rename for that row."""
+        item = self.table.itemAt(pos)
+        if item is None:
+            return
+        row = item.row()
+        menu = QMenu(self.table)
+        rename_action = menu.addAction("Rename…")
+        chosen = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if chosen is rename_action:
+            self.rename_requested.emit(row)
 
     def _columns_for_keys(self, keys) -> list[tuple[str, str]]:
         """Return (header, key) tuples from ALL_COLUMNS in canonical order.
