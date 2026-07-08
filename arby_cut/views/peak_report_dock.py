@@ -29,13 +29,6 @@ class PeakReportDock(QDockWidget):
         ("Cut", "name"),
         ("Center (H, K, L) / px", "center"),
         ("Integrated", "integrated"),
-        ("Radius (1/Å)", "radius"),
-        ("Raw", "raw"),
-        ("Bkg", "background"),
-        ("Height", "height"),
-        ("FWHM (px)", "fwhm"),
-        ("eta", "eta"),
-        ("Method", "method"),
     ]
 
     def __init__(self, parent=None):
@@ -57,8 +50,12 @@ class PeakReportDock(QDockWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Columns size to their content and stay user-draggable; the last column
+        # (Integrated) absorbs surplus width. A horizontal scrollbar appears when
+        # the dock is narrower than the content instead of crushing every column.
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
         layout.addWidget(self.table)
 
         btn_layout = QHBoxLayout()
@@ -79,7 +76,8 @@ class PeakReportDock(QDockWidget):
         for r, row in enumerate(rows):
             for c, (_, key) in enumerate(self.COLUMNS):
                 item = QTableWidgetItem(str(row.get(key, "")))
-                if key in ("integrated", "radius", "raw", "background", "height", "fwhm", "eta", "num"):
+                if key in ("integrated", "num"):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(r, c, item)
+        self.table.resizeColumnsToContents()
         self.export_btn.setEnabled(any(row.get("center", "—") != "—" for row in rows))

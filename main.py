@@ -197,7 +197,7 @@ class ImgReaderApp(QMainWindow):
         # grab it). Generous caps still leave room to drag the panels wider.
         for dock in (self.file_dock, self.view_controls_dock):
             dock.setMaximumWidth(300)
-        for dock in (self.cuts_dock, self.areas_dock, self.peak_report_dock):
+        for dock in (self.cuts_dock, self.areas_dock):
             dock.setMaximumWidth(380)
 
         # Prefer the plot dock to be the prominent central area: arrange docks

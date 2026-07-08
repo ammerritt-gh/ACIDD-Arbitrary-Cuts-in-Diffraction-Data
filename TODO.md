@@ -5,3 +5,4 @@
 - Peak cuts as regions/2D areas with the 1D nested inside
 - integrated 2D area instead of a line cut (i.e. a circle around a point)
 - Accounting for different lattices with different directions and scales for cuts/bins
+- Auto-recenter when applying template (what happens to missed ones?)
