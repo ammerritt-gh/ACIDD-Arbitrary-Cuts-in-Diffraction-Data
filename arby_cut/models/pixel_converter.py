@@ -273,6 +273,20 @@ class AffinePlaneConverter(_GridMixin):
             "fixed": fixed,
         }
 
+    def inplane_radial_norm(self, xc: float, yc: float) -> float:
+        """In-plane distance (1/A) from the reciprocal origin (0,0,0) at a pixel.
+
+        This is the magnitude of the in-plane projection of ``Q = B @ hkl`` -- the
+        same quantity whose direction :meth:`radial_transverse` returns as ``L``.
+        It goes to zero at the in-plane radial origin, where the longitudinal and
+        transverse directions become undefined; multiply by ``self.scale`` to get a
+        pixel radius for a near-origin guard.
+        """
+
+        h = np.asarray(self.pixel_to_hkl(xc, yc), dtype=np.float64)
+        Q = self.B @ h
+        return float(np.hypot(float(np.dot(Q, self.x_hat)), float(np.dot(Q, self.y_hat))))
+
     def radial_transverse(self, xc: float, yc: float) -> Tuple[np.ndarray, np.ndarray, float]:
         """In-plane longitudinal / transverse directions at a pixel.
 

@@ -57,6 +57,7 @@ class DraggableMarker(QGraphicsEllipseItem):
         # Store the view for coordinate transformations
         self.view = None
         self.on_position_changed: Callable[[DraggableMarker], None] | None = None
+        self.on_drag_start: Callable[[DraggableMarker], None] | None = None
     
     def set_view(self, view):
         """Set the view for coordinate transformations."""
@@ -119,6 +120,8 @@ class DraggableMarker(QGraphicsEllipseItem):
         """Handle mouse press events."""
         if event.button() == Qt.MouseButton.LeftButton:
             self.dragging = True
+            if self.on_drag_start is not None:
+                self.on_drag_start(self)
             event.accept()
         super().mousePressEvent(event)
     

@@ -1,6 +1,5 @@
 - Autocut XY vs. LT modes
 - Autofind all peaks in the image
-- Fix up transverse/longitudinal scan fixing as they get moved around
 - Peak cuts as regions/2D areas with the 1D nested inside
 - Accounting for different lattices with different directions and scales for cuts/bins
 - Auto-recenter when applying template (what happens to missed ones?)

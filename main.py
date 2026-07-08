@@ -73,6 +73,10 @@ class ImgReaderApp(QMainWindow):
     # (in FWHM); 3.0 -> ~6x FWHM total (peak core + background shoulders).
     AUTO_CENTER_HALF_FWHM = 3.0
     AUTO_CENTER_MIN_POINTS = 6
+    # L/T lock: within this pixel radius of the in-plane reciprocal origin the
+    # radial/transverse direction is undefined (and flips wildly), so orientation
+    # locking is suppressed and the cut is left as translated/resized.
+    LT_ORIGIN_GUARD_PX = 3.0
     # Autocut click-mode: initial probe half-length (pixels) of the X/Y cuts placed
     # through a click before they are fit and trimmed to ~6x FWHM.
     AUTOCUT_PROBE_HALF_LEN = 25.0
@@ -146,6 +150,9 @@ class ImgReaderApp(QMainWindow):
         self.fix_vertical = False
         self.fix_longitudinal = False
         self.fix_transverse = False
+        # Fixed centre pivot captured at the start of an L/T endpoint drag, so the
+        # cut resizes symmetrically about it instead of rotating one end freely.
+        self._lt_resize_pivot: tuple[float, float] | None = None
         self._suppress_marker_callback = False
         self._crosshair_box_item = None
         self._crosshair_h_line = None
@@ -1343,6 +1350,7 @@ class ImgReaderApp(QMainWindow):
         color = (90, 220, 130) if role == "start" else (230, 90, 150)
         marker = DraggableMarker(x, y, size=15, color=color)
         marker.on_position_changed = self._on_marker_moved
+        marker.on_drag_start = self._on_marker_drag_start
         marker.role = role
         self._add_marker_graphic(marker)
         self.cut_markers.append(marker)
@@ -2549,6 +2557,15 @@ class ImgReaderApp(QMainWindow):
         ``currentRowChanged``), which builds its markers and profile through the
         normal selection path; the fit summary is attached afterwards.
         """
+        # An L/T-locked source (e.g. Split Peaks) spawns cuts at new centres along
+        # the parent line; rotate each onto the L/T direction at its own centre so
+        # the lock is honoured. The fitted peak sits at the centre, which is fixed.
+        if template.get('fix_longitudinal') or template.get('fix_transverse'):
+            coords = self._lt_reorient_coords(
+                coords,
+                fix_long=bool(template.get('fix_longitudinal')),
+                fix_trans=bool(template.get('fix_transverse')),
+            )
         x1, y1, x2, y2 = coords
         new_index = self.cuts_dock.cuts_list.count()
         color = self._cut_color_for_index(new_index)
@@ -2705,7 +2722,16 @@ class ImgReaderApp(QMainWindow):
             if self.fix_horizontal or self.fix_vertical:
                 self._apply_axis_constraints(marker)
             elif self.fix_longitudinal or self.fix_transverse:
-                self._apply_lt_orientation(marker)
+                # Endpoint drags may only change length (symmetric about the fixed
+                # centre); rotating one end freely would break the L/T lock.
+                self._apply_lt_resize(marker)
+            # The drag gesture ends on button release (dragging cleared first).
+            if not getattr(marker, "dragging", True):
+                self._lt_resize_pivot = None
+        elif self.fix_longitudinal or self.fix_transverse:
+            # Whole-cut moves (line drag, nudge, auto-center, HKL entry) shift the
+            # centre, so re-derive the L/T direction there and rotate about it.
+            self._reorient_lt_about_center()
 
         x1, y1 = self.cut_markers[0].get_data_pos()
         x2, y2 = self.cut_markers[1].get_data_pos()
@@ -2769,51 +2795,142 @@ class ImgReaderApp(QMainWindow):
         finally:
             self._suppress_marker_callback = prev_suppress
 
-    def _apply_lt_orientation(self, moving_marker: DraggableMarker) -> None:
-        """Orient the cut longitudinally (radial) or transversely about its centre.
+    def _lt_unit_direction(
+        self, cx: float, cy: float, fix_long: bool | None = None, fix_trans: bool | None = None
+    ) -> tuple[float, float] | None:
+        """Unit longitudinal/transverse direction at pixel ``(cx, cy)``.
 
-        The direction is evaluated in physical reciprocal Angstrom at the current
-        segment midpoint and projected into the slice; the moving marker is rotated
-        about the anchor, preserving cut length.
+        Returns the L (radial) or T (perpendicular) unit vector for the requested
+        lock (defaulting to the active flags), or ``None`` when neither is locked, no
+        HKL geometry exists, or the point sits within :attr:`LT_ORIGIN_GUARD_PX` of
+        the in-plane reciprocal origin (where the direction is undefined and flips
+        wildly).
+        """
+        if fix_long is None:
+            fix_long = self.fix_longitudinal
+        if fix_trans is None:
+            fix_trans = self.fix_transverse
+        if not (fix_long or fix_trans):
+            return None
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return None
+        if geom.inplane_radial_norm(cx, cy) * geom.scale < self.LT_ORIGIN_GUARD_PX:
+            return None
+        l_dir, t_dir, _ = geom.radial_transverse(cx, cy)
+        direction = l_dir if fix_long else t_dir
+        norm = float(np.hypot(float(direction[0]), float(direction[1])))
+        if norm < 1e-9:
+            return None
+        return float(direction[0]) / norm, float(direction[1]) / norm
+
+    def _lt_reorient_coords(
+        self,
+        coords: tuple[float, float, float, float],
+        fix_long: bool | None = None,
+        fix_trans: bool | None = None,
+    ) -> tuple[float, float, float, float]:
+        """Rotate a cut about its own centre onto the L/T direction there.
+
+        Length is preserved and the endpoint order (which end is 'start') is kept.
+        Returns ``coords`` unchanged when L/T is inactive/undefined at the centre.
+        """
+        x1, y1, x2, y2 = coords
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        length = float(np.hypot(x2 - x1, y2 - y1))
+        if length < 1e-6:
+            return coords
+        direction = self._lt_unit_direction(cx, cy, fix_long, fix_trans)
+        if direction is None:
+            return coords
+        ux, uy = direction
+        # Keep endpoint 2 on the side it currently sits, so the cut doesn't flip.
+        if (x2 - x1) * ux + (y2 - y1) * uy < 0.0:
+            ux, uy = -ux, -uy
+        half = length / 2.0
+        return (cx - half * ux, cy - half * uy, cx + half * ux, cy + half * uy)
+
+    def _reorient_lt_about_center(self) -> None:
+        """Rotate the active cut about its centre onto the current L/T direction."""
+        if len(self.cut_markers) != 2:
+            return
+        x1, y1 = self.cut_markers[0].get_data_pos()
+        x2, y2 = self.cut_markers[1].get_data_pos()
+        nx1, ny1, nx2, ny2 = self._lt_reorient_coords((x1, y1, x2, y2))
+        if (nx1, ny1, nx2, ny2) == (x1, y1, x2, y2):
+            return
+        prev_suppress = self._suppress_marker_callback
+        self._suppress_marker_callback = True
+        try:
+            self.cut_markers[0].set_data_pos(nx1, ny1)
+            self.cut_markers[1].set_data_pos(nx2, ny2)
+        finally:
+            self._suppress_marker_callback = prev_suppress
+
+    def _on_marker_drag_start(self, marker: DraggableMarker) -> None:
+        """Capture the fixed centre pivot when an L/T endpoint drag begins."""
+        if len(self.cut_markers) == 2 and (self.fix_longitudinal or self.fix_transverse):
+            x1, y1 = self.cut_markers[0].get_data_pos()
+            x2, y2 = self.cut_markers[1].get_data_pos()
+            self._lt_resize_pivot = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+        else:
+            self._lt_resize_pivot = None
+
+    def _apply_lt_resize(self, moving_marker: DraggableMarker) -> None:
+        """Resize an L/T-locked cut by dragging one end, symmetric about its centre.
+
+        The centre pivot (captured at drag start) is held fixed so the L/T direction
+        there stays valid; the dragged end is projected onto the L/T axis and the
+        opposite end is mirrored across the centre. Only the length changes.
         """
         if len(self.cut_markers) != 2 or not (self.fix_longitudinal or self.fix_transverse):
             return
         if moving_marker not in self.cut_markers:
             return
-        geom = self.vm.get_slice_geometry()
-        if geom is None:
-            return
 
-        anchor = self.cut_markers[1] if moving_marker is self.cut_markers[0] else self.cut_markers[0]
-        ax, ay = anchor.get_data_pos()
+        if self._lt_resize_pivot is not None:
+            cx, cy = self._lt_resize_pivot
+        else:
+            x1, y1 = self.cut_markers[0].get_data_pos()
+            x2, y2 = self.cut_markers[1].get_data_pos()
+            cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+
         mx, my = moving_marker.get_data_pos()
-        length = float(np.hypot(mx - ax, my - ay))
-        if length < 1e-6:
-            return
+        direction = self._lt_unit_direction(cx, cy)
+        if direction is None:
+            # L/T undefined at the centre (e.g. on the reciprocal origin): keep the
+            # current axis and still resize symmetrically about the pivot.
+            vx, vy = mx - cx, my - cy
+            n = float(np.hypot(vx, vy))
+            if n < 1e-6:
+                return
+            ux, uy = vx / n, vy / n
+        else:
+            ux, uy = direction
 
-        l_dir, t_dir, _ = geom.radial_transverse((ax + mx) / 2.0, (ay + my) / 2.0)
-        direction = l_dir if self.fix_longitudinal else t_dir
-        # Keep the moving marker on its current side of the anchor.
-        sign = (mx - ax) * direction[0] + (my - ay) * direction[1]
-        sign = 1.0 if sign >= 0 else -1.0
-        new_x = ax + sign * length * direction[0]
-        new_y = ay + sign * length * direction[1]
+        # Signed half-length = projection of the dragged end onto the L/T axis.
+        proj = (mx - cx) * ux + (my - cy) * uy
+        if abs(proj) < 1e-6:
+            return
+        other = self.cut_markers[1] if moving_marker is self.cut_markers[0] else self.cut_markers[0]
 
         prev_suppress = self._suppress_marker_callback
         self._suppress_marker_callback = True
         try:
-            moving_marker.set_data_pos(new_x, new_y)
+            moving_marker.set_data_pos(cx + proj * ux, cy + proj * uy)
+            other.set_data_pos(cx - proj * ux, cy - proj * uy)
         finally:
             self._suppress_marker_callback = prev_suppress
 
     def _enforce_orientation(self) -> None:
         if len(self.cut_markers) != 2:
             return
-        # Use the end marker as the moving point so the start point stays the anchor.
         if self.fix_horizontal or self.fix_vertical:
+            # Use the end marker as the moving point so the start point stays the anchor.
             self._apply_axis_constraints(self.cut_markers[1])
         elif self.fix_longitudinal or self.fix_transverse:
-            self._apply_lt_orientation(self.cut_markers[1])
+            # Snap onto the L/T direction at the cut's current centre, keeping length.
+            self._reorient_lt_about_center()
 
     def _persist_active_cut_constraints(self) -> None:
         if self.active_cut_index < 0:
