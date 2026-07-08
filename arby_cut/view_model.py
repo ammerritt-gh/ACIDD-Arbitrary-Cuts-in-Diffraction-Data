@@ -253,7 +253,8 @@ class ImgReaderViewModel:
         x2: float,
         y2: float,
         bin_size: float,
-        step_size: float
+        step_size: float,
+        perp_dir: Optional[Tuple[float, float]] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute an arbitrary cut through the image data.
@@ -261,8 +262,11 @@ class ImgReaderViewModel:
         Args:
             x1, y1: Coordinates of the first marker
             x2, y2: Coordinates of the second marker
-            bin_size: Width of integration box perpendicular to the cut line
+            bin_size: Width of integration box across the cut line
             step_size: Distance between integration boxes along the cut line
+            perp_dir: Optional unit width direction. Defaults to perpendicular to
+                the cut line in pixel space; pass a crystal-axis direction to bin
+                along an oblique (parallelogram) box for U/V-locked cuts.
 
         Returns:
             Tuple of (bin_numbers, integrated_intensities)
@@ -271,7 +275,7 @@ class ImgReaderViewModel:
         height, width = data.shape
 
         ux, uy, px, py, bin_numbers, centers = self._cut_bin_centers(
-            x1, y1, x2, y2, step_size
+            x1, y1, x2, y2, step_size, perp_dir
         )
         if not centers:
             return np.array([]), np.array([])
@@ -290,12 +294,14 @@ class ImgReaderViewModel:
 
     @staticmethod
     def _cut_bin_centers(
-        x1: float, y1: float, x2: float, y2: float, step_size: float
+        x1: float, y1: float, x2: float, y2: float, step_size: float,
+        perp_dir: Optional[Tuple[float, float]] = None,
     ) -> Tuple[float, float, float, float, List[int], List[Tuple[float, float]]]:
         """Shared bin geometry for a cut (single source of truth for x-axis + integration).
 
         Returns ``(ux, uy, px, py, bin_numbers, centers)`` where ``centers`` are the
-        ``(cx, cy)`` pixel coordinates of each integration bin.
+        ``(cx, cy)`` pixel coordinates of each integration bin.  ``perp_dir`` overrides
+        the box width direction (default: perpendicular to the cut in pixel space).
         """
         dx = x2 - x1
         dy = y2 - y1
@@ -304,7 +310,11 @@ class ImgReaderViewModel:
             return 0.0, 0.0, 0.0, 0.0, [], []
 
         ux, uy = dx / line_length, dy / line_length
-        px, py = -uy, ux
+        if perp_dir is not None:
+            pnorm = float(np.hypot(perp_dir[0], perp_dir[1]))
+            px, py = (perp_dir[0] / pnorm, perp_dir[1] / pnorm) if pnorm > 1e-9 else (-uy, ux)
+        else:
+            px, py = -uy, ux
         num_bins = max(1, int(np.ceil(line_length / step_size)))
 
         bin_numbers: List[int] = []

@@ -102,6 +102,64 @@ class TestRadialTransverse(unittest.TestCase):
         self.assertAlmostEqual(tilt, 90.0, places=3)
 
 
+class TestInplaneAxisDirs(unittest.TestCase):
+    def test_cubic_axes_are_orthogonal_and_axis_aligned(self):
+        # Cubic h-k-0 layer: U along image-X (a*), V along image-Y (b*), 90 deg apart.
+        conv = make_converter(cell=CUBIC, scale=1000.0, Os=(0, 0, 3))
+        u_dir, v_dir, u_index, v_index = conv.inplane_axis_dirs()
+        self.assertEqual((u_index, v_index), (0, 1))  # free indices H, K
+        self.assertAlmostEqual(float(u_dir @ v_dir), 0.0, places=6)
+        np.testing.assert_allclose(np.abs(u_dir), [1.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(np.abs(v_dir), [0.0, 1.0], atol=1e-6)
+
+    def test_hexagonal_axes_are_non_perpendicular(self):
+        # gamma ~ 120 deg: the two crystal axes are ~60/120 deg apart on screen.
+        conv = make_converter(cell=HEX, L1=(1, 0, 0), L2=(0, 1, 0))
+        u_dir, v_dir, _, _ = conv.inplane_axis_dirs()
+        cos = abs(float(u_dir @ v_dir))
+        self.assertGreater(cos, 0.4)   # clearly not perpendicular
+        self.assertLess(cos, 0.6)      # ~ cos(60 deg) = 0.5
+
+    def test_u_dir_follows_a_star_row(self):
+        # Stepping one r.l.u. in H must move purely along u_dir.
+        conv = make_converter(cell=HEX, scale=1500.0, Os=(0, 0, 0))
+        u_dir, _, _, _ = conv.inplane_axis_dirs()
+        p0 = np.array(conv.hkl_to_pixel((0.0, 0.0, 0.0))[:2])
+        p1 = np.array(conv.hkl_to_pixel((1.0, 0.0, 0.0))[:2])
+        step = p1 - p0
+        step /= np.hypot(*step)
+        np.testing.assert_allclose(step, u_dir, atol=1e-9)
+
+    def test_none_when_no_fixed_index(self):
+        # An oblique layer: image-Y mixes K and L, so no single Miller index is
+        # held constant across the slice -> U/V is undefined.
+        conv = make_converter(cell=CUBIC, L1=(1, 0, 0), L2=(0, 1, 1))
+        self.assertIsNone(conv.fixed_index())
+        self.assertIsNone(conv.inplane_axis_dirs())
+
+
+class TestObliqueBinCenters(unittest.TestCase):
+    def test_perp_dir_override_sets_box_width_axis(self):
+        # A horizontal cut with an oblique width direction keeps its along-line
+        # unit vector but adopts the supplied (normalized) perp direction.
+        perp = (1.0, 1.0)  # 45 deg, deliberately not perpendicular to the line
+        ux, uy, px, py, nums, centers = ImgReaderViewModel._cut_bin_centers(
+            0.0, 0.0, 100.0, 0.0, 10.0, perp
+        )
+        self.assertAlmostEqual(ux, 1.0)
+        self.assertAlmostEqual(uy, 0.0)
+        inv_sqrt2 = 1.0 / np.sqrt(2.0)
+        self.assertAlmostEqual(px, inv_sqrt2)
+        self.assertAlmostEqual(py, inv_sqrt2)
+
+    def test_default_perp_is_pixel_perpendicular(self):
+        ux, uy, px, py, _, _ = ImgReaderViewModel._cut_bin_centers(
+            0.0, 0.0, 100.0, 0.0, 10.0
+        )
+        self.assertAlmostEqual(px, 0.0)
+        self.assertAlmostEqual(py, 1.0)
+
+
 class TestCrystalSystem(unittest.TestCase):
     def test_cubic(self):
         self.assertEqual(classify_crystal_system(CUBIC), "cubic")

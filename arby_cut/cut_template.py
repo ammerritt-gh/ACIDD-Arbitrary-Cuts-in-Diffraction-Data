@@ -16,7 +16,14 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
-_FIX_KEYS = ("fix_horizontal", "fix_vertical", "fix_longitudinal", "fix_transverse")
+_FIX_KEYS = (
+    "fix_horizontal",
+    "fix_vertical",
+    "fix_longitudinal",
+    "fix_transverse",
+    "fix_u",
+    "fix_v",
+)
 
 
 def _unit_and_perp(x1: float, y1: float, x2: float, y2: float):

@@ -32,6 +32,8 @@ class CutsDock(QDockWidget):
     fix_vertical_changed = Signal(bool)
     fix_longitudinal_changed = Signal(bool)
     fix_transverse_changed = Signal(bool)
+    fix_u_changed = Signal(bool)
+    fix_v_changed = Signal(bool)
     show_boxes_toggled = Signal(bool)
     units_changed = Signal(str)  # "pixels" or "hkl"
     apply_hkl_endpoints = Signal()
@@ -218,6 +220,10 @@ class CutsDock(QDockWidget):
             lambda c: self._on_orientation_toggled("longitudinal", c))
         self.fix_transverse_btn.toggled.connect(
             lambda c: self._on_orientation_toggled("transverse", c))
+        self.fix_u_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("u", c))
+        self.fix_v_btn.toggled.connect(
+            lambda c: self._on_orientation_toggled("v", c))
         self.show_boxes_check.toggled.connect(self.show_boxes_toggled.emit)
         self.units_pixels_radio.toggled.connect(self._on_units_toggled)
         self.apply_endpoints_btn.clicked.connect(self.apply_hkl_endpoints.emit)
@@ -569,20 +575,43 @@ class CutsDock(QDockWidget):
         lt_row.addWidget(self.fix_longitudinal_btn)
         lt_row.addWidget(self.fix_transverse_btn)
 
+        uv_row = QHBoxLayout()
+        self.fix_u_btn = QPushButton("U")
+        self.fix_u_btn.setCheckable(True)
+        self.fix_u_btn.setToolTip(
+            "Orient the cut along in-plane crystal axis U (a lattice row); the "
+            "integration box bins across the conjugate axis V (oblique for "
+            "non-orthogonal cells). Needs HKL calibration."
+        )
+        self.fix_v_btn = QPushButton("V")
+        self.fix_v_btn.setCheckable(True)
+        self.fix_v_btn.setToolTip(
+            "Orient the cut along in-plane crystal axis V (a lattice row); the "
+            "integration box bins across the conjugate axis U (oblique for "
+            "non-orthogonal cells). Needs HKL calibration."
+        )
+        uv_row.addWidget(self.fix_u_btn)
+        uv_row.addWidget(self.fix_v_btn)
+
         layout.addLayout(axis_row)
         layout.addLayout(lt_row)
+        layout.addLayout(uv_row)
 
         self._orientation_btns = {
             "horizontal": self.fix_horizontal_btn,
             "vertical": self.fix_vertical_btn,
             "longitudinal": self.fix_longitudinal_btn,
             "transverse": self.fix_transverse_btn,
+            "u": self.fix_u_btn,
+            "v": self.fix_v_btn,
         }
         self._orientation_signals = {
             "horizontal": self.fix_horizontal_changed,
             "vertical": self.fix_vertical_changed,
             "longitudinal": self.fix_longitudinal_changed,
             "transverse": self.fix_transverse_changed,
+            "u": self.fix_u_changed,
+            "v": self.fix_v_changed,
         }
         return layout
 
@@ -614,6 +643,20 @@ class CutsDock(QDockWidget):
                 btn.setChecked(False)
                 btn.blockSignals(block)
             btn.setEnabled(available)
+
+    def set_uv_available(self, available: bool) -> None:
+        """Enable the U/V crystal-axis locks (need HKL calibration + fixed index)."""
+        for btn in (self.fix_u_btn, self.fix_v_btn):
+            if not available and btn.isChecked():
+                block = btn.blockSignals(True)
+                btn.setChecked(False)
+                btn.blockSignals(block)
+            btn.setEnabled(available)
+
+    def set_uv_labels(self, u_label=None, v_label=None) -> None:
+        """Relabel the U/V buttons with their crystal-axis Miller directions."""
+        self.fix_u_btn.setText(f"U: {u_label}" if u_label else "U")
+        self.fix_v_btn.setText(f"V: {v_label}" if v_label else "V")
 
     def set_orientation_checked(self, name) -> None:
         """Programmatically set the active orientation (``None`` clears all)."""

@@ -150,6 +150,8 @@ class ImgReaderApp(QMainWindow):
         self.fix_vertical = False
         self.fix_longitudinal = False
         self.fix_transverse = False
+        self.fix_u = False
+        self.fix_v = False
         # Fixed centre pivot captured at the start of an L/T endpoint drag, so the
         # cut resizes symmetrically about it instead of rotating one end freely.
         self._lt_resize_pivot: tuple[float, float] | None = None
@@ -276,6 +278,8 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.fix_vertical_changed.connect(self._on_fix_vertical_changed)
         self.cuts_dock.fix_longitudinal_changed.connect(self._on_fix_longitudinal_changed)
         self.cuts_dock.fix_transverse_changed.connect(self._on_fix_transverse_changed)
+        self.cuts_dock.fix_u_changed.connect(self._on_fix_u_changed)
+        self.cuts_dock.fix_v_changed.connect(self._on_fix_v_changed)
         self.cuts_dock.units_changed.connect(self._on_units_changed)
         self.cuts_dock.apply_hkl_endpoints.connect(self._on_apply_hkl_endpoints)
         self.cuts_dock.save_template_clicked.connect(self._on_save_template_clicked)
@@ -466,19 +470,28 @@ class ImgReaderApp(QMainWindow):
     def _on_fix_transverse_changed(self, checked: bool) -> None:
         self._apply_orientation("transverse", checked)
 
+    def _on_fix_u_changed(self, checked: bool) -> None:
+        self._apply_orientation("u", checked)
+
+    def _on_fix_v_changed(self, checked: bool) -> None:
+        self._apply_orientation("v", checked)
+
     def _apply_orientation(self, name: str, checked: bool) -> None:
-        """Set the active orientation lock (H/V/L/T are mutually exclusive)."""
+        """Set the active orientation lock (H/V/L/T/U/V are mutually exclusive)."""
         # The dock enforces button exclusivity; mirror that in the flags.
         self.fix_horizontal = name == "horizontal" and checked
         self.fix_vertical = name == "vertical" and checked
         self.fix_longitudinal = name == "longitudinal" and checked
         self.fix_transverse = name == "transverse" and checked
+        self.fix_u = name == "u" and checked
+        self.fix_v = name == "v" and checked
 
         if self.active_cut_index < 0:
             if checked:
                 self.cuts_dock.set_orientation_checked(None)
             self.fix_horizontal = self.fix_vertical = False
             self.fix_longitudinal = self.fix_transverse = False
+            self.fix_u = self.fix_v = False
             self.status_label.setText("Select or create a cut before locking its orientation.")
             return
 
@@ -1505,6 +1518,8 @@ class ImgReaderApp(QMainWindow):
             cut_tmpl['fix_vertical'] = (dy == 1.0)
             cut_tmpl['fix_longitudinal'] = False
             cut_tmpl['fix_transverse'] = False
+            cut_tmpl['fix_u'] = False
+            cut_tmpl['fix_v'] = False
             x1, y1 = _clamp(cx - half * dx, cy - half * dy)
             x2, y2 = _clamp(cx + half * dx, cy + half * dy)
             bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
@@ -2000,6 +2015,8 @@ class ImgReaderApp(QMainWindow):
             'fix_vertical': self.fix_vertical,
             'fix_longitudinal': self.fix_longitudinal,
             'fix_transverse': self.fix_transverse,
+            'fix_u': self.fix_u,
+            'fix_v': self.fix_v,
         }
         self.cuts_dock.add_cut_to_list(cut_name, cut_data)
         self.cuts_dock.set_cut_color(new_index, cut_color)
@@ -2025,6 +2042,17 @@ class ImgReaderApp(QMainWindow):
             self.cuts_dock.set_axis_lock_labels(labels.get('x'), labels.get('y'))
         else:
             self.cuts_dock.set_axis_lock_labels(None, None)
+
+        # U/V crystal-axis locks: need HKL calibration *and* a single fixed index.
+        geom = self.vm.get_slice_geometry() if has_hkl else None
+        axes = geom.inplane_axis_dirs() if geom is not None else None
+        self.cuts_dock.set_uv_available(axes is not None)
+        if axes is not None:
+            _, _, u_index, v_index = axes
+            self.cuts_dock.set_uv_labels('HKL'[u_index], 'HKL'[v_index])
+        else:
+            self.cuts_dock.set_uv_labels(None, None)
+
         self.cuts_dock.set_endpoints_enabled(has_hkl and self.active_cut_index >= 0)
 
     def _active_rlu_per_pixel(self) -> tuple[float, float]:
@@ -2042,9 +2070,12 @@ class ImgReaderApp(QMainWindow):
             length = float(np.hypot(dx, dy))
             if length >= 1e-9:
                 ux, uy = dx / length, dy / length
+                # For a U/V lock the box width runs along the conjugate crystal
+                # axis, so measure the perpendicular r.l.u. step along it.
+                perp = self._conjugate_axis_dir() or (-uy, ux)
                 return (
                     geom.rlu_per_pixel_along(ux, uy),
-                    geom.rlu_per_pixel_along(-uy, ux),
+                    geom.rlu_per_pixel_along(perp[0], perp[1]),
                 )
         return geom.rlu_per_pixel_along(1.0, 0.0), geom.rlu_per_pixel_along(0.0, 1.0)
 
@@ -2062,8 +2093,11 @@ class ImgReaderApp(QMainWindow):
         if length < 1e-9:
             return bin_val, step_val
         ux, uy = dx / length, dy / length
+        # A U/V lock bins across the conjugate crystal axis; convert the entered
+        # r.l.u. bin width against that (oblique) direction, not pixel-perp.
+        perp = self._conjugate_axis_dir() or (-uy, ux)
         rlu_par = geom.rlu_per_pixel_along(ux, uy)
-        rlu_perp = geom.rlu_per_pixel_along(-uy, ux)
+        rlu_perp = geom.rlu_per_pixel_along(perp[0], perp[1])
         step_px = step_val / rlu_par if rlu_par > 0 else step_val
         bin_px = bin_val / rlu_perp if rlu_perp > 0 else bin_val
         return bin_px, step_px
@@ -2151,9 +2185,12 @@ class ImgReaderApp(QMainWindow):
         # integration core is pixel-native, so convert once here.
         bin_size, step_size = self._entered_bin_step_pixels(x1, y1, x2, y2)
 
+        # A U/V-locked cut bins across the conjugate crystal axis (oblique box).
+        perp_dir = self._conjugate_axis_dir()
+
         # Compute cut using ViewModel
         bin_numbers, intensities = self.vm.compute_cut(
-            x1, y1, x2, y2, bin_size, step_size
+            x1, y1, x2, y2, bin_size, step_size, perp_dir
         )
 
         # Update the cut plot with a Smart-HKL x-axis when calibration is available,
@@ -2548,6 +2585,8 @@ class ImgReaderApp(QMainWindow):
             'fix_vertical': self.fix_vertical,
             'fix_longitudinal': self.fix_longitudinal,
             'fix_transverse': self.fix_transverse,
+            'fix_u': self.fix_u,
+            'fix_v': self.fix_v,
         }
 
     def _add_fitted_cut(self, coords, template: dict, fit, name: str | None = None) -> int:
@@ -2560,11 +2599,16 @@ class ImgReaderApp(QMainWindow):
         # An L/T-locked source (e.g. Split Peaks) spawns cuts at new centres along
         # the parent line; rotate each onto the L/T direction at its own centre so
         # the lock is honoured. The fitted peak sits at the centre, which is fixed.
-        if template.get('fix_longitudinal') or template.get('fix_transverse'):
+        if (
+            template.get('fix_longitudinal') or template.get('fix_transverse')
+            or template.get('fix_u') or template.get('fix_v')
+        ):
             coords = self._lt_reorient_coords(
                 coords,
                 fix_long=bool(template.get('fix_longitudinal')),
                 fix_trans=bool(template.get('fix_transverse')),
+                fix_u=bool(template.get('fix_u')),
+                fix_v=bool(template.get('fix_v')),
             )
         x1, y1, x2, y2 = coords
         new_index = self.cuts_dock.cuts_list.count()
@@ -2579,6 +2623,8 @@ class ImgReaderApp(QMainWindow):
             'fix_vertical': template.get('fix_vertical', False),
             'fix_longitudinal': template.get('fix_longitudinal', False),
             'fix_transverse': template.get('fix_transverse', False),
+            'fix_u': template.get('fix_u', False),
+            'fix_v': template.get('fix_v', False),
         }
         self.cuts_dock.add_cut_to_list(name or f"Cut {new_index + 1}", cut_data)
         self.cuts_dock.set_cut_color(new_index, color)
@@ -2662,12 +2708,18 @@ class ImgReaderApp(QMainWindow):
         if line_length < 1e-6:
             return
         
-        # Unit vectors
+        # Unit vectors. A U/V-locked cut bins across the conjugate crystal axis, so
+        # the box width follows that (oblique) direction rather than pixel-perp.
         ux = dx / line_length
         uy = dy / line_length
-        px = -uy
-        py = ux
-        
+        perp_dir = self._conjugate_axis_dir()
+        if perp_dir is not None:
+            pnorm = float(np.hypot(perp_dir[0], perp_dir[1]))
+            px, py = (perp_dir[0] / pnorm, perp_dir[1] / pnorm) if pnorm > 1e-9 else (-uy, ux)
+        else:
+            px = -uy
+            py = ux
+
         # Number of bins
         num_bins = max(1, int(np.ceil(line_length / step_size)))
         
@@ -2721,16 +2773,16 @@ class ImgReaderApp(QMainWindow):
         if marker is not None:
             if self.fix_horizontal or self.fix_vertical:
                 self._apply_axis_constraints(marker)
-            elif self.fix_longitudinal or self.fix_transverse:
+            elif self._directional_lock_active():
                 # Endpoint drags may only change length (symmetric about the fixed
-                # centre); rotating one end freely would break the L/T lock.
+                # centre); rotating one end freely would break the L/T/U/V lock.
                 self._apply_lt_resize(marker)
             # The drag gesture ends on button release (dragging cleared first).
             if not getattr(marker, "dragging", True):
                 self._lt_resize_pivot = None
-        elif self.fix_longitudinal or self.fix_transverse:
+        elif self._directional_lock_active():
             # Whole-cut moves (line drag, nudge, auto-center, HKL entry) shift the
-            # centre, so re-derive the L/T direction there and rotate about it.
+            # centre, so re-derive the locked direction there and rotate about it.
             self._reorient_lt_about_center()
 
         x1, y1 = self.cut_markers[0].get_data_pos()
@@ -2795,30 +2847,82 @@ class ImgReaderApp(QMainWindow):
         finally:
             self._suppress_marker_callback = prev_suppress
 
-    def _lt_unit_direction(
-        self, cx: float, cy: float, fix_long: bool | None = None, fix_trans: bool | None = None
-    ) -> tuple[float, float] | None:
-        """Unit longitudinal/transverse direction at pixel ``(cx, cy)``.
+    def _directional_lock_active(self) -> bool:
+        """True when a rotation-style lock (L/T or U/V) is active on the cut."""
+        return bool(
+            self.fix_longitudinal or self.fix_transverse or self.fix_u or self.fix_v
+        )
 
-        Returns the L (radial) or T (perpendicular) unit vector for the requested
-        lock (defaulting to the active flags), or ``None`` when neither is locked, no
-        HKL geometry exists, or the point sits within :attr:`LT_ORIGIN_GUARD_PX` of
-        the in-plane reciprocal origin (where the direction is undefined and flips
-        wildly).
+    def _uv_axis_dirs(self):
+        """``(u_dir, v_dir)`` unit pixel vectors for the crystal axes, or ``None``."""
+        geom = self.vm.get_slice_geometry()
+        if geom is None:
+            return None
+        axes = geom.inplane_axis_dirs()
+        if axes is None:
+            return None
+        u_dir, v_dir, _, _ = axes
+        return (float(u_dir[0]), float(u_dir[1])), (float(v_dir[0]), float(v_dir[1]))
+
+    def _conjugate_axis_dir(self) -> tuple[float, float] | None:
+        """Unit width direction for a U/V-locked cut (the *other* crystal axis).
+
+        A U-locked cut runs along U and bins across V, and vice-versa, so the
+        integration box width follows the conjugate axis. Returns ``None`` when no
+        U/V lock is active or the geometry is unavailable.
+        """
+        if not (self.fix_u or self.fix_v):
+            return None
+        dirs = self._uv_axis_dirs()
+        if dirs is None:
+            return None
+        u_dir, v_dir = dirs
+        return v_dir if self.fix_u else u_dir
+
+    def _lt_unit_direction(
+        self,
+        cx: float,
+        cy: float,
+        fix_long: bool | None = None,
+        fix_trans: bool | None = None,
+        fix_u: bool | None = None,
+        fix_v: bool | None = None,
+    ) -> tuple[float, float] | None:
+        """Unit locked direction at pixel ``(cx, cy)`` for the active L/T or U/V lock.
+
+        For L/T, returns the radial (L) or perpendicular (T) unit vector, or ``None``
+        when the point sits within :attr:`LT_ORIGIN_GUARD_PX` of the in-plane
+        reciprocal origin (where the direction is undefined and flips wildly).  For
+        U/V, returns the crystal-axis unit vector (constant across the slice, so no
+        origin guard).  Returns ``None`` when no such lock is active or no HKL
+        geometry exists.
         """
         if fix_long is None:
             fix_long = self.fix_longitudinal
         if fix_trans is None:
             fix_trans = self.fix_transverse
-        if not (fix_long or fix_trans):
+        if fix_u is None:
+            fix_u = self.fix_u
+        if fix_v is None:
+            fix_v = self.fix_v
+
+        if fix_u or fix_v:
+            dirs = self._uv_axis_dirs()
+            if dirs is None:
+                return None
+            u_dir, v_dir = dirs
+            direction = u_dir if fix_u else v_dir
+        elif fix_long or fix_trans:
+            geom = self.vm.get_slice_geometry()
+            if geom is None:
+                return None
+            if geom.inplane_radial_norm(cx, cy) * geom.scale < self.LT_ORIGIN_GUARD_PX:
+                return None
+            l_dir, t_dir, _ = geom.radial_transverse(cx, cy)
+            direction = l_dir if fix_long else t_dir
+        else:
             return None
-        geom = self.vm.get_slice_geometry()
-        if geom is None:
-            return None
-        if geom.inplane_radial_norm(cx, cy) * geom.scale < self.LT_ORIGIN_GUARD_PX:
-            return None
-        l_dir, t_dir, _ = geom.radial_transverse(cx, cy)
-        direction = l_dir if fix_long else t_dir
+
         norm = float(np.hypot(float(direction[0]), float(direction[1])))
         if norm < 1e-9:
             return None
@@ -2829,18 +2933,21 @@ class ImgReaderApp(QMainWindow):
         coords: tuple[float, float, float, float],
         fix_long: bool | None = None,
         fix_trans: bool | None = None,
+        fix_u: bool | None = None,
+        fix_v: bool | None = None,
     ) -> tuple[float, float, float, float]:
-        """Rotate a cut about its own centre onto the L/T direction there.
+        """Rotate a cut about its own centre onto the locked (L/T or U/V) direction.
 
         Length is preserved and the endpoint order (which end is 'start') is kept.
-        Returns ``coords`` unchanged when L/T is inactive/undefined at the centre.
+        Returns ``coords`` unchanged when no such lock is active/defined at the
+        centre.
         """
         x1, y1, x2, y2 = coords
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         length = float(np.hypot(x2 - x1, y2 - y1))
         if length < 1e-6:
             return coords
-        direction = self._lt_unit_direction(cx, cy, fix_long, fix_trans)
+        direction = self._lt_unit_direction(cx, cy, fix_long, fix_trans, fix_u, fix_v)
         if direction is None:
             return coords
         ux, uy = direction
@@ -2868,8 +2975,8 @@ class ImgReaderApp(QMainWindow):
             self._suppress_marker_callback = prev_suppress
 
     def _on_marker_drag_start(self, marker: DraggableMarker) -> None:
-        """Capture the fixed centre pivot when an L/T endpoint drag begins."""
-        if len(self.cut_markers) == 2 and (self.fix_longitudinal or self.fix_transverse):
+        """Capture the fixed centre pivot when an L/T or U/V endpoint drag begins."""
+        if len(self.cut_markers) == 2 and self._directional_lock_active():
             x1, y1 = self.cut_markers[0].get_data_pos()
             x2, y2 = self.cut_markers[1].get_data_pos()
             self._lt_resize_pivot = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
@@ -2883,7 +2990,7 @@ class ImgReaderApp(QMainWindow):
         there stays valid; the dragged end is projected onto the L/T axis and the
         opposite end is mirrored across the centre. Only the length changes.
         """
-        if len(self.cut_markers) != 2 or not (self.fix_longitudinal or self.fix_transverse):
+        if len(self.cut_markers) != 2 or not self._directional_lock_active():
             return
         if moving_marker not in self.cut_markers:
             return
@@ -2928,8 +3035,9 @@ class ImgReaderApp(QMainWindow):
         if self.fix_horizontal or self.fix_vertical:
             # Use the end marker as the moving point so the start point stays the anchor.
             self._apply_axis_constraints(self.cut_markers[1])
-        elif self.fix_longitudinal or self.fix_transverse:
-            # Snap onto the L/T direction at the cut's current centre, keeping length.
+        elif self._directional_lock_active():
+            # Snap onto the locked (L/T or U/V) direction at the cut's current
+            # centre, keeping length.
             self._reorient_lt_about_center()
 
     def _persist_active_cut_constraints(self) -> None:
@@ -2943,6 +3051,8 @@ class ImgReaderApp(QMainWindow):
         cut_data['fix_vertical'] = self.fix_vertical
         cut_data['fix_longitudinal'] = self.fix_longitudinal
         cut_data['fix_transverse'] = self.fix_transverse
+        cut_data['fix_u'] = self.fix_u
+        cut_data['fix_v'] = self.fix_v
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
         self._schedule_session_save()
 
@@ -2951,11 +3061,13 @@ class ImgReaderApp(QMainWindow):
         self.fix_vertical = False
         self.fix_longitudinal = False
         self.fix_transverse = False
+        self.fix_u = False
+        self.fix_v = False
         self.cuts_dock.set_orientation_checked(None)
 
     def _apply_cut_constraint_state(self, cut_data: dict[str, Any]) -> None:
         active = None
-        for name in ("horizontal", "vertical", "longitudinal", "transverse"):
+        for name in ("horizontal", "vertical", "longitudinal", "transverse", "u", "v"):
             if bool(cut_data.get(f"fix_{name}", False)):
                 active = name
                 break
@@ -2963,6 +3075,8 @@ class ImgReaderApp(QMainWindow):
         self.fix_vertical = active == "vertical"
         self.fix_longitudinal = active == "longitudinal"
         self.fix_transverse = active == "transverse"
+        self.fix_u = active == "u"
+        self.fix_v = active == "v"
         self.cuts_dock.set_orientation_checked(active)
     
     def _clear_cut_markers(self) -> None:

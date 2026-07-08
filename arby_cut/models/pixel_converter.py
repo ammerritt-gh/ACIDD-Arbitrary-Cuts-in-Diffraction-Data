@@ -318,6 +318,42 @@ class AffinePlaneConverter(_GridMixin):
             tilt_deg = float(np.degrees(np.arcsin(np.clip(out_of_plane / q_norm, 0.0, 1.0))))
         return l_dir, t_dir, tilt_deg
 
+    def inplane_axis_dirs(
+        self,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray, int, int]]:
+        """In-plane crystallographic axis directions of the slice.
+
+        Returns ``(u_dir, v_dir, u_index, v_index)`` where ``u_dir``/``v_dir`` are
+        unit *pixel-space* vectors along the two free Miller indices of the layer
+        (the ones :meth:`fixed_index` does not hold constant), and
+        ``u_index``/``v_index`` are those Miller-index positions (0/1/2 -> H/K/L),
+        in ascending order.  Returns ``None`` when the layer has no single fixed
+        index (an oblique/skew layer) or the axis directions are degenerate.
+
+        Unlike :meth:`radial_transverse`, these directions are constant across the
+        whole slice (the pixel<->HKL map is affine), so no pixel argument is
+        needed.  For a hexagonal cell the two directions are 120 deg apart in pixel
+        space -- that non-perpendicularity is physically correct.
+        """
+        fi = self.fixed_index()
+        if fi is None:
+            return None
+        free = [i for i in range(3) if i != fi]
+        u_index, v_index = free[0], free[1]
+
+        p0 = np.array(self.hkl_to_pixel(self.Os)[:2], dtype=np.float64)
+        dirs = []
+        for idx in (u_index, v_index):
+            target = np.array(self.Os, dtype=np.float64)
+            target[idx] += 1.0
+            p1 = np.array(self.hkl_to_pixel(target)[:2], dtype=np.float64)
+            vec = p1 - p0
+            norm = float(np.hypot(vec[0], vec[1]))
+            if norm < 1e-9:
+                return None
+            dirs.append(vec / norm)
+        return dirs[0], dirs[1], u_index, v_index
+
     def crystal_system(self) -> Optional[str]:
         """Crystal system classified from the stored cell (``None`` if unknown)."""
 

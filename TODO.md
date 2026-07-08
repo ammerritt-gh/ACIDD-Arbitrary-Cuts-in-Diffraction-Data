@@ -2,3 +2,13 @@
 - Peak cuts as regions/2D areas with the 1D nested inside
 - Accounting for different lattices with different directions and scales for cuts/bins
 - Auto-recenter when applying template (what happens to missed ones?)
+- In-progress indicator
+- Split peaks didn't work, no log entry? (Fewer than two peaks found, but definitely had multiple peaks. How do we handle multiple peaks of widely varying intensity?)
+- One cut, multiple peaks
+- Make cuts report direction, not just center
+- Save last used import/export locations
+- Select several rows in peak report to just report those
+- Report errors
+- Bin visuals not great
+- Mark center of the peaks
+- When adding a new cut, display other cuts
