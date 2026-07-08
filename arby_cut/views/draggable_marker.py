@@ -105,15 +105,19 @@ class DraggableMarker(QGraphicsEllipseItem):
     def itemChange(self, change, value):
         """Handle item changes (e.g., position changes)."""
         if change == QGraphicsEllipseItem.GraphicsItemChange.ItemPositionChange and self.view is not None:
-            # Convert scene position to data coordinates
-            new_scene_pos = value
-            new_data_pos = self.view.mapSceneToView(new_scene_pos)
-            self.data_pos = new_data_pos
-            
-            # Notify callback if set
+            # Convert the proposed scene position to data coordinates.
+            self.data_pos = self.view.mapSceneToView(value)
+
+            # Notify callback if set. Orientation locks (H/V/L/T) may correct
+            # ``data_pos`` here so the endpoint can't leave its constrained axis.
             if self.on_position_changed is not None:
                 self.on_position_changed(self)
-        
+
+            # Return the (possibly corrected) position so the item is placed on the
+            # constraint, not under the mouse -- otherwise the marker visually
+            # detaches from the cut line while dragging.
+            return self.view.mapViewToScene(self.data_pos)
+
         return super().itemChange(change, value)
     
     def mousePressEvent(self, event):
