@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import csv
+from contextlib import contextmanager
 import numpy as np
 import pyqtgraph as pg
 from typing import Any, Callable
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QInputDialog, QDialog
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
-from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
+from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence, QCursor
 
 from acidd import ImgReader
 from acidd.view_model import ImgReaderViewModel
@@ -52,6 +53,12 @@ class SelectableCutOverlayLine(pg.PlotCurveItem):
         self._cut_index = cut_index
         self._on_clicked = on_clicked
         self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        # Widen the clickable band beyond pyqtgraph's 8 px default so a near-click
+        # still grabs the cut; the wider mouseShape also drives the hover region.
+        self.setClickable(True, width=14)
+        # Hand cursor on hover signals "click selects this cut", matching the
+        # OpenHandCursor an already-selected cut's DraggableCutLine shows.
+        self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
 
     def mouseClickEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
@@ -2507,32 +2514,50 @@ class ImgReaderApp(QMainWindow):
         nx2, ny2 = _clamp(cx + half * ux, cy + half * uy)
         return (nx1, ny1, nx2, ny2), fit
 
+    @contextmanager
+    def _busy(self, message: str):
+        """Show a wait cursor + status message and force it to paint before blocking work.
+
+        Fits run synchronously on the Qt main thread, so a plain ``setText`` never
+        repaints until the fit is already over. ``processEvents`` flushes the paint
+        first, so the user sees the "working" signal before the window freezes; the
+        cursor is always restored on exit.
+        """
+        self.status_label.setText(message)
+        QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+        try:
+            QApplication.processEvents()
+            yield
+        finally:
+            QApplication.restoreOverrideCursor()
+
     def _on_auto_center_clicked(self) -> None:
         """Fit the peak under the active cut and recenter/trim the cut onto it."""
         if self.active_cut_index < 0 or len(self.cut_markers) != 2 or self.current_cut_coords is None:
             self.status_label.setText("Select or create a cut over a peak before auto-centering.")
             return
 
-        x1, y1, x2, y2 = self.current_cut_coords
-        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
-        result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
-        if result is None:
-            self.status_label.setText("Auto-center: no peak stands out here; cut unchanged.")
-            return
-        (nx1, ny1, nx2, ny2), fit = result
+        with self._busy("⏳ ACIDD is auto-centering the cut…"):
+            x1, y1, x2, y2 = self.current_cut_coords
+            bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+            result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
+            if result is None:
+                self.status_label.setText("Auto-center: no peak stands out here; cut unchanged.")
+                return
+            (nx1, ny1, nx2, ny2), fit = result
 
-        prev_suppress = self._suppress_marker_callback
-        self._suppress_marker_callback = True
-        try:
-            self.cut_markers[0].set_data_pos(nx1, ny1)
-            self.cut_markers[1].set_data_pos(nx2, ny2)
-        finally:
-            self._suppress_marker_callback = prev_suppress
-        self._on_marker_moved(None)
+            prev_suppress = self._suppress_marker_callback
+            self._suppress_marker_callback = True
+            try:
+                self.cut_markers[0].set_data_pos(nx1, ny1)
+                self.cut_markers[1].set_data_pos(nx2, ny2)
+            finally:
+                self._suppress_marker_callback = prev_suppress
+            self._on_marker_moved(None)
 
-        self._store_cut_fit(self.active_cut_index, (nx1, ny1, nx2, ny2), fit)
-        self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
-        self._refresh_peak_report()
+            self._store_cut_fit(self.active_cut_index, (nx1, ny1, nx2, ny2), fit)
+            self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
+            self._refresh_peak_report()
 
     def _on_fit_cut_clicked(self) -> None:
         """Fit the peak inside the active cut and record it, without moving the cut."""
@@ -2540,21 +2565,22 @@ class ImgReaderApp(QMainWindow):
             self.status_label.setText("Select or create a cut over a peak before fitting.")
             return
 
-        x1, y1, x2, y2 = self.current_cut_coords
-        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
-        result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
-        if result is None:
-            self.status_label.setText("Fit Cut: no peak stands out here; cut unchanged.")
-            return
-        fit_coords, fit = result  # midpoint(fit_coords) is the fitted peak center
+        with self._busy("⏳ ACIDD is fitting the cut…"):
+            x1, y1, x2, y2 = self.current_cut_coords
+            bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+            result = self._autocenter_endpoints(x1, y1, x2, y2, bin_px, step_px)
+            if result is None:
+                self.status_label.setText("Fit Cut: no peak stands out here; cut unchanged.")
+                return
+            fit_coords, fit = result  # midpoint(fit_coords) is the fitted peak center
 
-        # Leave the cut geometry (markers / list item x1..y2) exactly where it is;
-        # only record and report the fitted peak.
-        self._store_cut_fit(self.active_cut_index, fit_coords, fit)
-        self._display_active_cut_fit(
-            note_estimate=(fit.method == "estimate"), center_coords=fit_coords
-        )
-        self._refresh_peak_report()
+            # Leave the cut geometry (markers / list item x1..y2) exactly where it is;
+            # only record and report the fitted peak.
+            self._store_cut_fit(self.active_cut_index, fit_coords, fit)
+            self._display_active_cut_fit(
+                note_estimate=(fit.method == "estimate"), center_coords=fit_coords
+            )
+            self._refresh_peak_report()
 
     def _display_active_cut_fit(self, note_estimate: bool = False, center_coords=None) -> None:
         """Re-fit the (now-centered) active cut and overlay the fit on the profile.
@@ -2969,50 +2995,53 @@ class ImgReaderApp(QMainWindow):
         source_item = self.cuts_dock.cuts_list.item(source_index)
         source_data = dict(source_item.data(Qt.ItemDataRole.UserRole)) if source_item else self._current_cut_template()
 
-        x1, y1, x2, y2 = self.current_cut_coords
-        bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
-        line_len = float(np.hypot(x2 - x1, y2 - y1))
-        step_fit = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
-        sample = self._sample_profile(x1, y1, x2, y2, bin_px, step_fit)
-        if sample is None:
-            self.status_label.setText("Split: could not sample the cut profile.")
-            return
-        t, intensities, ux, uy, line_len = sample
-        peak_idx = find_profile_peaks(t, intensities, include_edges=True)
-        if len(peak_idx) < 2:
-            self.status_label.setText("Split: fewer than two peaks found; try Auto-center instead.")
-            return
+        with self._busy("⏳ ACIDD is splitting peaks…"):
+            x1, y1, x2, y2 = self.current_cut_coords
+            bin_px, step_px = self._entered_bin_step_pixels(x1, y1, x2, y2)
+            line_len = float(np.hypot(x2 - x1, y2 - y1))
+            step_fit = min(max(line_len / 128.0, 0.5), max(step_px, 0.5))
+            sample = self._sample_profile(x1, y1, x2, y2, bin_px, step_fit)
+            if sample is None:
+                self.status_label.setText("Split: could not sample the cut profile.")
+                return
+            t, intensities, ux, uy, line_len = sample
+            peak_idx = find_profile_peaks(t, intensities, include_edges=True)
+            if len(peak_idx) < 2:
+                self.status_label.setText("Split: fewer than two peaks found; try Auto-center instead.")
+                return
 
-        # Isolate each peak in a window bounded by the midpoints to its neighbours,
-        # then auto-center/trim within that window so neighbours don't contaminate it.
-        peak_t = [float(t[i]) for i in peak_idx]
-        results = []
-        for k, tc in enumerate(peak_t):
-            left = 0.0 if k == 0 else 0.5 * (peak_t[k - 1] + tc)
-            right = line_len if k == len(peak_t) - 1 else 0.5 * (tc + peak_t[k + 1])
-            wx1, wy1 = x1 + left * ux, y1 + left * uy
-            wx2, wy2 = x1 + right * ux, y1 + right * uy
-            res = self._autocenter_endpoints(wx1, wy1, wx2, wy2, bin_px, step_px)
-            if res is not None:
-                results.append(res)
-        if len(results) < 2:
-            self.status_label.setText("Split: could not isolate multiple peaks; cut unchanged.")
-            return
+            # Isolate each peak in a window bounded by the midpoints to its neighbours,
+            # then auto-center/trim within that window so neighbours don't contaminate it.
+            peak_t = [float(t[i]) for i in peak_idx]
+            results = []
+            for k, tc in enumerate(peak_t):
+                self.status_label.setText(f"⏳ ACIDD is fitting peak {k + 1}/{len(peak_t)}…")
+                QApplication.processEvents()  # repaint progress between peaks
+                left = 0.0 if k == 0 else 0.5 * (peak_t[k - 1] + tc)
+                right = line_len if k == len(peak_t) - 1 else 0.5 * (tc + peak_t[k + 1])
+                wx1, wy1 = x1 + left * ux, y1 + left * uy
+                wx2, wy2 = x1 + right * ux, y1 + right * uy
+                res = self._autocenter_endpoints(wx1, wy1, wx2, wy2, bin_px, step_px)
+                if res is not None:
+                    results.append(res)
+            if len(results) < 2:
+                self.status_label.setText("Split: could not isolate multiple peaks; cut unchanged.")
+                return
 
-        # Replace the source cut with one cut per isolated peak.
-        self._clear_cut_markers()
-        self.current_cut_coords = None
-        self.active_cut_index = -1
-        self.cuts_dock.cuts_list.takeItem(source_index)
+            # Replace the source cut with one cut per isolated peak.
+            self._clear_cut_markers()
+            self.current_cut_coords = None
+            self.active_cut_index = -1
+            self.cuts_dock.cuts_list.takeItem(source_index)
 
-        first_new = self.cuts_dock.cuts_list.count()
-        for coords, fit in results:
-            self._add_fitted_cut(coords, source_data, fit)
-        self.cuts_dock.cuts_list.setCurrentRow(first_new)
-        self._rebuild_cut_overlays()
-        self._refresh_peak_report()
-        self._schedule_session_save()
-        self.status_label.setText(f"Split into {len(results)} cuts, one per peak.")
+            first_new = self.cuts_dock.cuts_list.count()
+            for coords, fit in results:
+                self._add_fitted_cut(coords, source_data, fit)
+            self.cuts_dock.cuts_list.setCurrentRow(first_new)
+            self._rebuild_cut_overlays()
+            self._refresh_peak_report()
+            self._schedule_session_save()
+            self.status_label.setText(f"Split into {len(results)} cuts, one per peak.")
 
     def _update_cut_boxes_visualization(
         self,
