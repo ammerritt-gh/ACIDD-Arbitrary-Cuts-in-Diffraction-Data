@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PySide6-based GUI launcher for the Arby-Cut ImgReader using QDockWidget."""
+"""PySide6-based GUI launcher for the ACIDD ImgReader using QDockWidget."""
 
 from __future__ import annotations
 
@@ -20,28 +20,28 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF
 from PySide6.QtGui import QPixmap, QImage, QAction, QWheelEvent, QPen, QColor, QBrush, QShortcut, QKeySequence
 
-from arby_cut import ImgReader
-from arby_cut.view_model import ImgReaderViewModel
-from arby_cut.session import AppConfig, Session, load_session, save_session
-from arby_cut.cut_template import capture_template, apply_template
-from arby_cut.peak_fit import (
+from acidd import ImgReader
+from acidd.view_model import ImgReaderViewModel
+from acidd.session import AppConfig, Session, load_session, save_session
+from acidd.cut_template import capture_template, apply_template
+from acidd.peak_fit import (
     fit_pseudo_voigt,
     find_profile_peaks,
     peak_stands_out,
     pseudo_voigt_area,
 )
-from arby_cut.peak_find_2d import snap_to_local_max, find_peak_2d
-from arby_cut.integrate_area import disk_sum, shell_means, expand_radius
-from arby_cut.views.file_dock import create_file_dock
-from arby_cut.views.plot_dock import create_plot_dock
-from arby_cut.views.view_controls_dock import create_view_controls_dock
-from arby_cut.views.cuts_dock import CutsDock
-from arby_cut.views.areas_dock import AreasDock
-from arby_cut.views.draggable_marker import DraggableMarker
-from arby_cut.views.cut_profile_dock import CutProfileDock
-from arby_cut.views.peak_report_dock import PeakReportDock
-from arby_cut.views.settings_dialog import SettingsDialog
-from arby_cut.views.draggable_cut_line import DraggableCutLine
+from acidd.peak_find_2d import snap_to_local_max, find_peak_2d
+from acidd.integrate_area import disk_sum, shell_means, expand_radius
+from acidd.views.file_dock import create_file_dock
+from acidd.views.plot_dock import create_plot_dock
+from acidd.views.view_controls_dock import create_view_controls_dock
+from acidd.views.cuts_dock import CutsDock
+from acidd.views.areas_dock import AreasDock
+from acidd.views.draggable_marker import DraggableMarker
+from acidd.views.cut_profile_dock import CutProfileDock
+from acidd.views.peak_report_dock import PeakReportDock
+from acidd.views.settings_dialog import SettingsDialog
+from acidd.views.draggable_cut_line import DraggableCutLine
 
 
 class SelectableCutOverlayLine(pg.PlotCurveItem):
@@ -119,7 +119,7 @@ class ImgReaderApp(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         
-        self.setWindowTitle("Arby-Cut Img Reader")
+        self.setWindowTitle("ACIDD Img Reader")
         self.setGeometry(100, 100, 1200, 900)
         self.setMinimumSize(800, 700)
         

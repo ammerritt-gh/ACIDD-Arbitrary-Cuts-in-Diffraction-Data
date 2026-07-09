@@ -2,7 +2,7 @@
 
 Decoupled from Qt (pure numpy) so it can be unit-tested and reused beyond the UI.
 
-The idea: given a peak center (found upstream by :mod:`arby_cut.peak_find_2d`), grow
+The idea: given a peak center (found upstream by :mod:`acidd.peak_find_2d`), grow
 a disk outward and watch the mean intensity of each 1-pixel-thick annulus ("shell").
 Near the center the shells are bright; as the disk grows past the peak the shell mean
 falls and *flattens* onto the background level. The stop radius is where the shell has

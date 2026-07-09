@@ -1,7 +1,7 @@
-"""Arby-Cut package.
+"""ACIDD package.
 
 Top-level convenience exports for the package. Domain-specific model code lives
-under the `arby_cut.models` package.
+under the `acidd.models` package.
 """
 
 from .img_reader import ImgReader

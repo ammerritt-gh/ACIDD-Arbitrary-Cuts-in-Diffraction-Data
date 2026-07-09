@@ -1,6 +1,6 @@
 # Cut Feature Implementation Summary
 
-## Project: Arby-Cut
+## Project: ACIDD
 ## Branch: copilot/add-cut-feature-ui
 ## Status: ✅ COMPLETE
 
@@ -8,7 +8,7 @@
 
 ## Problem Statement
 
-Implement a new "cut" feature for the Arby-Cut application following the BF view folder as a reference for UI manipulation, with the following requirements:
+Implement a new "cut" feature for the ACIDD application following the BF view folder as a reference for UI manipulation, with the following requirements:
 
 1. A dock for cuts, with a button that says "make cut"
 2. Interactive marker placement (2 markers) that can be click-and-dragged
@@ -39,14 +39,14 @@ Followed the modular dock architecture pattern from the BF view folder:
 
 ### New Files (5)
 
-1. **arby_cut/views/cuts_dock.py** (189 lines)
+1. **acidd/views/cuts_dock.py** (189 lines)
    - Cuts dock widget with UI controls
    - Make Cut button
    - Bin size and step size spinboxes
    - Cut profile plot (pyqtgraph)
    - Active cuts list management
 
-2. **arby_cut/views/draggable_marker.py** (102 lines)
+2. **acidd/views/draggable_marker.py** (102 lines)
    - Custom QGraphicsEllipseItem for draggable markers
    - Coordinate transformation between scene and data space
    - Callback system for position changes
@@ -74,7 +74,7 @@ Followed the modular dock architecture pattern from the BF view folder:
 
 ### Modified Files (3)
 
-1. **arby_cut/view_model.py** (+188 lines)
+1. **acidd/view_model.py** (+188 lines)
    - `compute_cut()`: Main cut computation algorithm
    - `_integrate_box()`: Rectangular box integration with partial coverage
    - `_calculate_pixel_coverage()`: Sub-pixel sampling (5×5 grid)
@@ -238,7 +238,7 @@ CodeQL Analysis: 0 alerts
 
 ### File Structure
 ```
-arby_cut/
+acidd/
 ├── views/
 │   ├── cuts_dock.py          (new, 189 lines)
 │   ├── draggable_marker.py   (new, 102 lines)

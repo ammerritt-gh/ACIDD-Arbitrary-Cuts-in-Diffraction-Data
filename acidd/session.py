@@ -1,4 +1,4 @@
-"""Session persistence for Arby-Cut.
+"""Session persistence for ACIDD.
 
 Stores the workspace (list of loaded files), the active file, and the cuts tied to
 each file in a single JSON document. Saving is atomic (write to a temp file, then
@@ -95,7 +95,7 @@ class Session:
     (the same dicts stored in each cuts-list item's ``UserRole``).
 
     ``templates`` maps a template name to a list of portable template-cut dicts
-    (see ``arby_cut.cut_template``); ``active_template`` is the currently selected
+    (see ``acidd.cut_template``); ``active_template`` is the currently selected
     one; ``auto_apply_template`` applies it to newly loaded files with no cuts.
     """
 
@@ -116,7 +116,7 @@ class Session:
 def session_path() -> Path:
     """Repo-local session file: ``<repo root>/config/session.json``.
 
-    This module lives at ``<repo root>/arby_cut/session.py``, so the repo root is
+    This module lives at ``<repo root>/acidd/session.py``, so the repo root is
     the parent of this file's directory.
     """
     repo_root = Path(__file__).resolve().parent.parent

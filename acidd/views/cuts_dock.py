@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QBrush
 
-from arby_cut.views.cut_direction_diagram import make_cut_direction_diagram
+from acidd.views.cut_direction_diagram import make_cut_direction_diagram
 
 
 class CutsDock(QDockWidget):

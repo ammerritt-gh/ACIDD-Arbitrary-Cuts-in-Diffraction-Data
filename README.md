@@ -1,9 +1,9 @@
-# Arby-Cut
+# ACIDD — Arbitrary Cuts In Diffraction Data
 Make arbitrary cuts in xy slices with binning.
 
 ## Overview
 
-Arby-Cut provides tools for working with .img files using the fabio library. It allows users to:
+ACIDD provides tools for working with .img files using the fabio library. It allows users to:
 - Open .img files
 - View external (H, K, L) coordinates for each pixel
 - View internal (x, y) coordinates for each pixel
@@ -39,7 +39,7 @@ pip install -e .
 ### Basic Usage
 
 ```python
-from arby_cut import ImgReader
+from acidd import ImgReader
 
 # Open an .img file
 reader = ImgReader("path/to/your/file.img")
@@ -76,7 +76,7 @@ reader.close()
 ### Using Context Manager
 
 ```python
-from arby_cut import ImgReader
+from acidd import ImgReader
 
 with ImgReader("path/to/your/file.img") as reader:
     pixel_info = reader.get_pixel_info(x=100, y=150)

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from arby_cut.models.crystal import UnitCell, b_matrix
-from arby_cut.models.par_reader import cell_from_ub, read_par
+from acidd.models.crystal import UnitCell, b_matrix
+from acidd.models.par_reader import cell_from_ub, read_par
 
 PAR_PATH = Path(__file__).resolve().parents[1] / "data" / "TaSe2_2_0002_0035_cracker.par"
 

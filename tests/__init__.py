@@ -1,1 +1,1 @@
-"""Tests for Arby-Cut package."""
+"""Tests for ACIDD package."""

@@ -1,4 +1,4 @@
-"""Unit tests for the 2-D circular integrator (``arby_cut.integrate_area``).
+"""Unit tests for the 2-D circular integrator (``acidd.integrate_area``).
 
 Qt-free: a synthetic 2-D Gaussian blob on a numpy grid stands in for image data.
 """
@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from arby_cut.integrate_area import (
+from acidd.integrate_area import (
     AreaResult,
     disk_sum,
     expand_radius,

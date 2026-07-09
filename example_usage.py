@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Example script demonstrating the usage of Arby-Cut ImgReader.
+Example script demonstrating the usage of ACIDD ImgReader.
 
 This script shows how to:
 - Open a .img file
@@ -10,7 +10,7 @@ This script shows how to:
 """
 
 import sys
-from arby_cut import ImgReader
+from acidd import ImgReader
 
 
 def main():

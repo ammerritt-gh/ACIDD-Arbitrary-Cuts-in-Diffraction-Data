@@ -138,7 +138,7 @@ Thumbs.db
 hklcuts-0.1.1.6/
 data/
 
-# Arby-Cut session persistence
+# ACIDD session persistence
 config/
 
 # Downloaded launcher tooling (uv.exe fetched by run.bat / run.ps1)

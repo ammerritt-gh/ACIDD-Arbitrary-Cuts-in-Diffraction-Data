@@ -8,7 +8,7 @@ without requiring actual .img files (using mock data).
 import unittest
 from unittest.mock import Mock, patch, MagicMock
 import numpy as np
-from arby_cut import ImgReader
+from acidd import ImgReader
 
 
 class TestImgReaderInitialization(unittest.TestCase):
@@ -22,7 +22,7 @@ class TestImgReaderInitialization(unittest.TestCase):
         self.assertIsNone(reader.data)
         self.assertIsNone(reader.header)
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_init_with_file(self, mock_fabio_open):
         """Test initialization with a file."""
         mock_image = Mock()
@@ -39,7 +39,7 @@ class TestImgReaderInitialization(unittest.TestCase):
 class TestImgReaderFileOperations(unittest.TestCase):
     """Test file operations."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_open_file(self, mock_fabio_open):
         """Test opening a file."""
         mock_image = Mock()
@@ -55,7 +55,7 @@ class TestImgReaderFileOperations(unittest.TestCase):
         self.assertIsNotNone(reader.header)
         mock_fabio_open.assert_called_once_with("test.img")
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_open_file_error(self, mock_fabio_open):
         """Test handling of file open errors."""
         mock_fabio_open.side_effect = Exception("File not found")
@@ -64,7 +64,7 @@ class TestImgReaderFileOperations(unittest.TestCase):
         with self.assertRaises(IOError):
             reader.open("nonexistent.img")
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_close_file(self, mock_fabio_open):
         """Test closing a file."""
         mock_image = Mock()
@@ -84,7 +84,7 @@ class TestImgReaderFileOperations(unittest.TestCase):
 class TestImgReaderDataAccess(unittest.TestCase):
     """Test data access methods."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_data(self, mock_fabio_open):
         """Test getting image data."""
         test_data = np.array([[1, 2], [3, 4]])
@@ -104,7 +104,7 @@ class TestImgReaderDataAccess(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             reader.get_data()
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_shape(self, mock_fabio_open):
         """Test getting image shape."""
         mock_image = Mock()
@@ -123,7 +123,7 @@ class TestImgReaderDataAccess(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             reader.get_shape()
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_header(self, mock_fabio_open):
         """Test getting header."""
         test_header = {'key1': 'value1', 'key2': 'value2'}
@@ -147,7 +147,7 @@ class TestImgReaderDataAccess(unittest.TestCase):
 class TestImgReaderPixelOperations(unittest.TestCase):
     """Test pixel-level operations."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_pixel_value(self, mock_fabio_open):
         """Test getting pixel value."""
         test_data = np.array([[1.0, 2.0], [3.0, 4.0]])
@@ -163,7 +163,7 @@ class TestImgReaderPixelOperations(unittest.TestCase):
         self.assertEqual(reader.get_pixel_value(0, 1), 3.0)
         self.assertEqual(reader.get_pixel_value(1, 1), 4.0)
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_pixel_value_out_of_bounds(self, mock_fabio_open):
         """Test getting pixel value with out of bounds coordinates."""
         mock_image = Mock()
@@ -186,7 +186,7 @@ class TestImgReaderPixelOperations(unittest.TestCase):
 class TestImgReaderCoordinates(unittest.TestCase):
     """Test coordinate operations."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_internal_coordinates(self, mock_fabio_open):
         """Test getting internal coordinates."""
         mock_image = Mock()
@@ -199,7 +199,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         
         self.assertEqual(coords, {'x': 50, 'y': 30})
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_internal_coordinates_out_of_bounds(self, mock_fabio_open):
         """Test internal coordinates with out of bounds values."""
         mock_image = Mock()
@@ -212,7 +212,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         with self.assertRaises(IndexError):
             reader.get_internal_coordinates(20, 20)
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_external_coordinates_default(self, mock_fabio_open):
         """Test getting external coordinates with default mapping."""
         mock_image = Mock()
@@ -230,7 +230,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         self.assertEqual(coords['K'], 30.0)
         self.assertEqual(coords['L'], 0.0)
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_external_coordinates_with_header(self, mock_fabio_open):
         """Test getting external coordinates with header info."""
         mock_image = Mock()
@@ -251,7 +251,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         self.assertAlmostEqual(coords['K'], 3.0, places=5)  # 2.0 + 5*0.2
         self.assertEqual(coords['L'], 3.0)
 
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_external_coordinates_uses_converter(self, mock_fabio_open):
         """Pixel converter should override fallback mapping when available."""
         mock_image = Mock()
@@ -270,7 +270,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
         self.assertAlmostEqual(coords['K'], -1.2)
         self.assertAlmostEqual(coords['L'], 1.5)
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_external_coordinates_out_of_bounds(self, mock_fabio_open):
         """Test external coordinates with out of bounds values."""
         mock_image = Mock()
@@ -287,7 +287,7 @@ class TestImgReaderCoordinates(unittest.TestCase):
 class TestImgReaderPixelInfo(unittest.TestCase):
     """Test combined pixel info operations."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_get_pixel_info(self, mock_fabio_open):
         """Test getting complete pixel information."""
         test_data = np.array([[1.0, 2.0], [3.0, 4.0]])
@@ -313,7 +313,7 @@ class TestImgReaderPixelInfo(unittest.TestCase):
 class TestImgReaderContextManager(unittest.TestCase):
     """Test context manager functionality."""
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_context_manager(self, mock_fabio_open):
         """Test using ImgReader as a context manager."""
         mock_image = Mock()
@@ -338,7 +338,7 @@ class TestImgReaderRepr(unittest.TestCase):
         reader = ImgReader()
         self.assertEqual(repr(reader), "ImgReader(no file open)")
     
-    @patch('arby_cut.img_reader.fabio.open')
+    @patch('acidd.img_reader.fabio.open')
     def test_repr_with_file(self, mock_fabio_open):
         """Test repr when file is open."""
         mock_image = Mock()

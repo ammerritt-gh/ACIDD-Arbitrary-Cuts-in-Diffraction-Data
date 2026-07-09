@@ -6,9 +6,9 @@ import unittest
 
 import numpy as np
 
-from arby_cut.models.crystal import UnitCell, classify_crystal_system
-from arby_cut.models.pixel_converter import AffinePlaneConverter
-from arby_cut.view_model import ImgReaderViewModel
+from acidd.models.crystal import UnitCell, classify_crystal_system
+from acidd.models.pixel_converter import AffinePlaneConverter
+from acidd.view_model import ImgReaderViewModel
 
 SAMPLE_IMG = os.path.join(
     os.path.dirname(os.path.dirname(__file__)),

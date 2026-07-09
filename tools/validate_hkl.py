@@ -28,7 +28,7 @@ except ModuleNotFoundError:  # pragma: no cover
 # Allow running as a plain script (no install) by adding the repo root to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from arby_cut.models.pixel_converter import build_converter_for_img, detect_peaks  # noqa: E402
+from acidd.models.pixel_converter import build_converter_for_img, detect_peaks  # noqa: E402
 
 DEFAULT_IMG = (
     "data/2025-11_ESRF_XRD_TaSe2/some_unwarps/TaSe2_1/TaSe2_1_6K/scan0003/"

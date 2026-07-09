@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================
-REM  Arby-Cut launcher (self-contained)
+REM  ACIDD launcher (self-contained)
 REM
 REM  Needs NOTHING preinstalled - not even Python. On first run
 REM  it downloads "uv" (a small standalone tool), then uv fetches
@@ -23,7 +23,7 @@ set "UV_URL=https://github.com/astral-sh/uv/releases/download/%UV_VERSION%/uv-x8
 
 REM --- 1. bootstrap uv into tools\ if missing ---------------------------------
 if not exist "%UV%" (
-    echo [Arby-Cut] First-time setup: downloading uv %UV_VERSION% ...
+    echo [ACIDD] First-time setup: downloading uv %UV_VERSION% ...
     if not exist "%TOOLS%" mkdir "%TOOLS%"
     powershell -NoProfile -ExecutionPolicy Bypass -Command ^
         "$ErrorActionPreference='Stop';" ^
@@ -32,19 +32,19 @@ if not exist "%UV%" (
         "Expand-Archive -LiteralPath $zip -DestinationPath '%TOOLS%' -Force;" ^
         "Remove-Item $zip" || goto :error
     if not exist "%UV%" (
-        echo [Arby-Cut] uv download did not produce uv.exe.
+        echo [ACIDD] uv download did not produce uv.exe.
         goto :error
     )
 )
 
 REM --- 2. create the venv with a managed Python 3.13 (idempotent) -------------
 if not exist "%VENV_PY%" (
-    echo [Arby-Cut] Setting up Python 3.13 environment ...
+    echo [ACIDD] Setting up Python 3.13 environment ...
     "%UV%" venv --python 3.13 --python-preference only-managed "%HERE%.venv" || goto :error
 )
 
 REM --- 3. install / refresh dependencies (fast, cached) -----------------------
-echo [Arby-Cut] Checking dependencies ...
+echo [ACIDD] Checking dependencies ...
 "%UV%" pip install --python "%VENV_PY%" -r "%HERE%requirements.txt" || goto :error
 
 REM --- 4. launch, forwarding any args ----------------------------------------
@@ -53,7 +53,7 @@ goto :eof
 
 :error
 echo.
-echo [Arby-Cut] Setup failed - see the messages above.
+echo [ACIDD] Setup failed - see the messages above.
 echo             (Window kept open so you can read the error.)
 pause
 exit /b 1

@@ -1,8 +1,8 @@
-"""Compatibility shim: expose model symbols under ``arby_cut.pixel_converter``.
+"""Compatibility shim: expose model symbols under ``acidd.pixel_converter``.
 
-This module forwards imports to ``arby_cut.models.pixel_converter`` so existing
+This module forwards imports to ``acidd.models.pixel_converter`` so existing
 imports continue to work while the real implementation lives under
-``arby_cut.models``.
+``acidd.models``.
 """
 
 from .models.pixel_converter import *  # noqa: F401,F403

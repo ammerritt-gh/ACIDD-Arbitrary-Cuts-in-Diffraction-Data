@@ -1,4 +1,4 @@
-"""Model utilities for Arby-Cut.
+"""Model utilities for ACIDD.
 
 This package contains domain model code (e.g., pixel conversion).
 """

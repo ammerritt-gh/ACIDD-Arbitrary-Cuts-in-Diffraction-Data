@@ -1,6 +1,6 @@
-"""Preferences dialog for Arby-Cut.
+"""Preferences dialog for ACIDD.
 
-Edits an :class:`~arby_cut.session.AppConfig`: which Peak Report columns are shown,
+Edits an :class:`~acidd.session.AppConfig`: which Peak Report columns are shown,
 and the default units / bin (width) / step for newly created cuts. The dialog is a
 pure editor -- it reads a config in and returns a new one out; persistence and
 application live in the main window.
@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
     QLineEdit, QPushButton, QFileDialog,
 )
 
-from arby_cut.session import AppConfig
-from arby_cut.views.peak_report_dock import PeakReportDock
-from arby_cut.views.cut_direction_diagram import make_cut_direction_diagram
+from acidd.session import AppConfig
+from acidd.views.peak_report_dock import PeakReportDock
+from acidd.views.cut_direction_diagram import make_cut_direction_diagram
 
 
 class SettingsDialog(QDialog):

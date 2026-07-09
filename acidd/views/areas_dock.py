@@ -1,6 +1,6 @@
 """Areas dock: create and manage 2-D circular integration regions.
 
-Parallel to :class:`~arby_cut.views.cuts_dock.CutsDock` but far simpler: a circle
+Parallel to :class:`~acidd.views.cuts_dock.CutsDock` but far simpler: a circle
 has no orientation, endpoints, or bin/step -- just a center and a radius found by
 the integrator. Each list item stores its area-data dict in ``UserRole`` and its
 color name in ``UserRole + 1`` (same convention as CutsDock).

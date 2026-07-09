@@ -10,7 +10,7 @@ import os
 # Add parent directory to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from arby_cut.view_model import ImgReaderViewModel
+from acidd.view_model import ImgReaderViewModel
 
 
 def test_cut_computation():

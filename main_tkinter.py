@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive GUI launcher for the Arby-Cut ImgReader."""
+"""Interactive GUI launcher for the ACIDD ImgReader."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 from PIL import Image, ImageTk
 
-from arby_cut import ImgReader
+from acidd import ImgReader
 
 
 class ImgReaderApp:
@@ -22,7 +22,7 @@ class ImgReaderApp:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Arby-Cut Img Reader")
+        self.root.title("ACIDD Img Reader")
         self.root.geometry("1100x840")
         self.root.minsize(760, 640)
 
@@ -54,7 +54,7 @@ class ImgReaderApp:
         header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         header.columnconfigure(1, weight=1)
 
-        title = ttk.Label(header, text="Arby-Cut Img Reader", font=("Segoe UI", 18, "bold"))
+        title = ttk.Label(header, text="ACIDD Img Reader", font=("Segoe UI", 18, "bold"))
         title.grid(row=0, column=0, sticky="w")
 
         open_btn = ttk.Button(header, text="Load .img File", command=self.load_file)

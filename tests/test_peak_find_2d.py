@@ -1,4 +1,4 @@
-"""Unit tests for the reusable 2-D peak finder (``arby_cut.peak_find_2d``).
+"""Unit tests for the reusable 2-D peak finder (``acidd.peak_find_2d``).
 
 Qt-free: a synthetic 2-D Gaussian on a numpy grid plus a simple nearest-pixel
 line sampler stand in for the app's image data and ``_sample_profile``.
@@ -8,8 +8,8 @@ import unittest
 
 import numpy as np
 
-from arby_cut.peak_fit import peak_stands_out
-from arby_cut.peak_find_2d import snap_to_local_max, find_peak_2d
+from acidd.peak_fit import peak_stands_out
+from acidd.peak_find_2d import snap_to_local_max, find_peak_2d
 
 
 def gaussian_image(width, height, cx, cy, amp=100.0, sigma=4.0, background=5.0):

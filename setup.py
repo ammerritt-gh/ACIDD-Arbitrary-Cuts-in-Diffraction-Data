@@ -7,9 +7,9 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
     requirements = [line.strip() for line in fh if line.strip() and not line.startswith("#")]
 
 setup(
-    name="arby-cut",
+    name="acidd",
     version="0.1.0",
-    author="Arby-Cut Contributors",
+    author="ACIDD Contributors",
     description="Make arbitrary cuts in xy slices with binning",
     long_description=long_description,
     long_description_content_type="text/markdown",

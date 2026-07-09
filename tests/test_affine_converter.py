@@ -4,8 +4,8 @@ import unittest
 
 import numpy as np
 
-from arby_cut.models.crystal import UnitCell
-from arby_cut.models.pixel_converter import AffinePlaneConverter
+from acidd.models.crystal import UnitCell
+from acidd.models.pixel_converter import AffinePlaneConverter
 
 CUBIC = UnitCell(10.0, 10.0, 10.0, 90.0, 90.0, 90.0)  # B = diag(0.1); a* = 0.1
 
