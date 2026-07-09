@@ -21,6 +21,7 @@ class CutsDock(QDockWidget):
     # Signals
     make_cut_clicked = Signal()
     delete_cut_clicked = Signal()
+    delete_all_cuts_clicked = Signal()
     auto_center_clicked = Signal()
     fit_cut_clicked = Signal()
     split_peaks_clicked = Signal()
@@ -193,6 +194,9 @@ class CutsDock(QDockWidget):
         self.delete_cut_btn = QPushButton("Delete Cut")
         self.delete_cut_btn.setEnabled(False)
         btn_layout.addWidget(self.delete_cut_btn)
+        self.delete_all_cuts_btn = QPushButton("Delete All")
+        self.delete_all_cuts_btn.setEnabled(False)
+        btn_layout.addWidget(self.delete_all_cuts_btn)
         list_layout.addLayout(btn_layout)
 
         list_group.setLayout(list_layout)
@@ -212,6 +216,7 @@ class CutsDock(QDockWidget):
         self.split_peaks_btn.clicked.connect(self.split_peaks_clicked.emit)
         self.autocut_mode_btn.toggled.connect(self.autocut_mode_toggled.emit)
         self.delete_cut_btn.clicked.connect(self._on_delete_cut_clicked)
+        self.delete_all_cuts_btn.clicked.connect(self.delete_all_cuts_clicked.emit)
         self.cuts_list.currentRowChanged.connect(self._on_cut_selected)
         self.bin_size_spin.valueChanged.connect(self._on_bin_size_changed)
         self.step_size_spin.valueChanged.connect(self._on_step_size_changed)
@@ -406,16 +411,23 @@ class CutsDock(QDockWidget):
             color = QColor(stored_color)
             if color.isValid():
                 self._apply_item_color(item, color)
+        self._sync_delete_all_enabled()
 
     def remove_current_cut(self):
         """Remove the currently selected cut from the list."""
         row = self.cuts_list.currentRow()
         if row >= 0:
             self.cuts_list.takeItem(row)
+        self._sync_delete_all_enabled()
 
     def clear_cuts_list(self):
         """Clear all cuts from the list."""
         self.cuts_list.clear()
+        self._sync_delete_all_enabled()
+
+    def _sync_delete_all_enabled(self):
+        """Enable Delete All only when at least one cut exists."""
+        self.delete_all_cuts_btn.setEnabled(self.cuts_list.count() > 0)
 
     def set_autocut_mode(self, active: bool) -> None:
         """Set the Autocut-mode button state without emitting ``autocut_mode_toggled``."""

@@ -297,6 +297,7 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.split_peaks_clicked.connect(self._on_split_peaks_clicked)
         self.cuts_dock.autocut_mode_toggled.connect(self._on_autocut_mode_toggled)
         self.cuts_dock.delete_cut_clicked.connect(self._on_delete_cut_clicked)
+        self.cuts_dock.delete_all_cuts_clicked.connect(self._on_delete_all_cuts_clicked)
         self.cuts_dock.bin_size_changed.connect(self._on_bin_size_changed)
         self.cuts_dock.step_size_changed.connect(self._on_step_size_changed)
         self.cuts_dock.cut_selected.connect(self._on_cut_selected)
@@ -3711,7 +3712,11 @@ class ImgReaderApp(QMainWindow):
                 start_marker.setOpacity(inactive_op)
                 end_marker.setOpacity(inactive_op)
 
-            label = pg.TextItem(text=str(idx + 1), color=color)
+            num = cut_data.get('num')
+            disp_num = num if num is not None else idx + 1
+            cut_name = str(cut_data.get('name') or '').strip()
+            overlay_text = f"{disp_num}: {cut_name}" if cut_name else str(disp_num)
+            label = pg.TextItem(text=overlay_text, color=color)
             mid_x = (x1f + x2f) / 2.0
             mid_y = (y1f + y2f) / 2.0
             label.setPos(mid_x + 4, mid_y + 4)
@@ -3775,7 +3780,39 @@ class ImgReaderApp(QMainWindow):
         self._update_view_mouse_mode()
         self._refresh_peak_report()
         self._schedule_session_save()
-    
+
+    def _on_delete_all_cuts_clicked(self) -> None:
+        """Delete every cut after user confirmation."""
+        count = self.cuts_dock.cuts_list.count()
+        if count == 0:
+            return
+        reply = QMessageBox.question(
+            self,
+            "Delete All Cuts",
+            f"Delete all {count} cut(s)? This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        lst = self.cuts_dock.cuts_list
+        blocked = lst.blockSignals(True)
+        self.cuts_dock.clear_cuts_list()
+        lst.blockSignals(blocked)
+        self.active_cut_index = -1
+
+        self._clear_cut_markers()
+        self.current_cut_coords = None
+        self.cut_profile_dock.update_cut_plot(np.array([]), np.array([]))
+        self._reset_constraint_state()
+
+        self.status_label.setText(f"Deleted all {count} cut(s)")
+        self._rebuild_cut_overlays()
+        self._update_view_mouse_mode()
+        self._refresh_peak_report()
+        self._schedule_session_save()
+
     def _on_bin_size_changed(self, value: float) -> None:
         """Handle bin size change."""
         if self.current_cut_coords is not None:
