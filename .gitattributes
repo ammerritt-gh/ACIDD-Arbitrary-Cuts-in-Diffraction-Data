@@ -1,0 +1,8 @@
+###############################################################################
+# Set default behavior to automatically normalize line endings.
+###############################################################################
+* text=auto
+
+# Windows batch files must check out with CRLF line endings.
+*.bat text eol=crlf
+*.cmd text eol=crlf

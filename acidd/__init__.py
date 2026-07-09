@@ -6,6 +6,6 @@ under the `acidd.models` package.
 
 from .img_reader import ImgReader
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 __all__ = ["ImgReader"]
 
