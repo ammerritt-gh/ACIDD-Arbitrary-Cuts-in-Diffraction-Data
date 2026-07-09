@@ -635,12 +635,13 @@ class ImgReaderApp(QMainWindow):
 
     def _on_add_files_clicked(self) -> None:
         """Add one or more .img files to the workspace (deduped)."""
-        start_dir = os.path.dirname(self.current_filepath) if self.current_filepath else ""
+        start_dir = os.path.dirname(self.current_filepath) if self.current_filepath else self.app_config.last_import_dir
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Add .img files", start_dir, "IMG files (*.img);;All files (*)"
         )
         if not paths:
             return
+        self.app_config.last_import_dir = os.path.dirname(paths[0])
 
         was_empty = self.file_list_widget.count() == 0
         existing = {self._normalize_path(p) for p in self._workspace_paths()}
@@ -2793,7 +2794,12 @@ class ImgReaderApp(QMainWindow):
         column distinguishes them and area-only fields (radius/raw) stay blank for
         cuts while cut-only fields (fwhm/eta) stay blank for areas.
         """
-        fitted = []
+        # Walk cuts then areas in the SAME order the report table is built
+        # (_refresh_peak_report), tracking each item's report-table row so a row
+        # selection can be mapped back to its fit. Unfitted items still advance the
+        # row counter (they occupy a table row) but are not exportable.
+        fitted = []  # (report_row, kind, num, name, fit)
+        report_row = 0
         for kind, list_widget in (("cut", self.cuts_dock.cuts_list),
                                   ("area", self.areas_dock.areas_list)):
             for idx in range(list_widget.count()):
@@ -2805,19 +2811,46 @@ class ImgReaderApp(QMainWindow):
                 if isinstance(fit, dict):
                     num = data.get('num', idx + 1)
                     name = str(data.get('name') or '')
-                    fitted.append((kind, num, name, fit))
+                    fitted.append((report_row, kind, num, name, fit))
+                report_row += 1
         if not fitted:
             self.status_label.setText("Peak report: nothing fitted to export. Auto-center a cut or integrate an area first.")
             return
 
+        # If several rows are selected, ask whether to export all or just those.
+        selected = set(self.peak_report_dock.selected_rows())
+        selected_fitted = [f for f in fitted if f[0] in selected]
+        if len(selected) >= 2 and selected_fitted and len(selected_fitted) < len(fitted):
+            box = QMessageBox(self)
+            box.setWindowTitle("Export Peak Report")
+            box.setText(f"Export all {len(fitted)} rows, or only the "
+                        f"{len(selected_fitted)} selected?")
+            all_btn = box.addButton("Export All", QMessageBox.ButtonRole.AcceptRole)
+            sel_btn = box.addButton("Export Selected", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.setDefaultButton(sel_btn)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is sel_btn:
+                fitted = selected_fitted
+            elif clicked is not all_btn:
+                return  # cancelled
+
         default_name = "peak_report.csv"
         if self.current_filepath:
             default_name = os.path.splitext(os.path.basename(self.current_filepath))[0] + "_peaks.csv"
+        # Reopen in the last export folder if we have one; else next to the loaded file.
+        start_dir = self.app_config.last_export_dir
+        if not start_dir and self.current_filepath:
+            start_dir = os.path.dirname(self.current_filepath)
+        default_path = os.path.join(start_dir, default_name) if start_dir else default_name
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Peak Report", default_name, "CSV files (*.csv);;All files (*)"
+            self, "Export Peak Report", default_path, "CSV files (*.csv);;All files (*)"
         )
         if not path:
             return
+        self.app_config.last_export_dir = os.path.dirname(path)
+        self._schedule_session_save()
 
         def blank_nan(v):
             """Write '' for missing/non-finite values instead of the literal 'nan'."""
@@ -2838,7 +2871,7 @@ class ImgReaderApp(QMainWindow):
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(header)
-                for kind, num, name, fit in fitted:
+                for _report_row, kind, num, name, fit in fitted:
                     hkl = fit.get("center_hkl")
                     px = fit.get("center_px") or (float("nan"), float("nan"))
                     integrated = fit.get("net", fit.get("integrated", ""))

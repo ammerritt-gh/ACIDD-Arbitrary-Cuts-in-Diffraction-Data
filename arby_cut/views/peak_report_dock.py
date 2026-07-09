@@ -94,6 +94,10 @@ class PeakReportDock(QDockWidget):
         if chosen is rename_action:
             self.rename_requested.emit(row)
 
+    def selected_rows(self) -> list[int]:
+        """Indices of the currently selected report rows, ascending."""
+        return sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
+
     def _columns_for_keys(self, keys) -> list[tuple[str, str]]:
         """Return (header, key) tuples from ALL_COLUMNS in canonical order.
 

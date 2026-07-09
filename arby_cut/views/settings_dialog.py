@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel,
     QCheckBox, QRadioButton, QButtonGroup, QDoubleSpinBox, QDialogButtonBox,
+    QLineEdit, QPushButton, QFileDialog,
 )
 
 from arby_cut.session import AppConfig
@@ -98,6 +99,21 @@ class SettingsDialog(QDialog):
         defaults_row.addWidget(make_cut_direction_diagram(), 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(defaults_group)
 
+        # --- Default folders ----------------------------------------------------
+        # Where the import (.img) and export (CSV) file dialogs open by default.
+        # Left blank, the app falls back to the active file's folder and updates
+        # these to wherever the user last browsed.
+        folders_group = QGroupBox("Default folders")
+        folders_grid = QGridLayout(folders_group)
+        self.import_dir_edit = self._add_folder_row(
+            folders_grid, 0, "Import (.img):", config.last_import_dir,
+            "Select Default Import Folder")
+        self.export_dir_edit = self._add_folder_row(
+            folders_grid, 1, "Export (CSV):", config.last_export_dir,
+            "Select Default Export Folder")
+        folders_grid.setColumnStretch(1, 1)
+        layout.addWidget(folders_group)
+
         # --- OK / Cancel --------------------------------------------------------
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -105,6 +121,25 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _add_folder_row(self, grid, row: int, label: str, value: str,
+                        caption: str) -> QLineEdit:
+        """Add a label + read-write path field + Browse button to ``grid`` at ``row``."""
+        grid.addWidget(QLabel(label), row, 0)
+        edit = QLineEdit(value or "")
+        edit.setPlaceholderText("(use the active file's folder)")
+        grid.addWidget(edit, row, 1)
+        browse = QPushButton("Browse…")
+        browse.setAutoDefault(False)
+        browse.clicked.connect(
+            lambda _=False, e=edit, c=caption: self._browse_folder(e, c))
+        grid.addWidget(browse, row, 2)
+        return edit
+
+    def _browse_folder(self, edit: QLineEdit, caption: str) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, caption, edit.text())
+        if chosen:
+            edit.setText(chosen)
 
     # Spinbox config per mode: (suffix, decimals, single_step, min, max) -- mirrors
     # CutsDock.apply_unit_mode so the dialog shows the same units the dock will.
@@ -154,4 +189,6 @@ class SettingsDialog(QDialog):
             default_step_px=self._vals["pixels"][1],
             default_bin_hkl=self._vals["hkl"][0],
             default_step_hkl=self._vals["hkl"][1],
+            last_import_dir=self.import_dir_edit.text().strip(),
+            last_export_dir=self.export_dir_edit.text().strip(),
         )

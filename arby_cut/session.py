@@ -48,6 +48,10 @@ class AppConfig:
     default_step_px: float = DEFAULT_STEP_PX    # step along cut, pixels
     default_bin_hkl: float = DEFAULT_BIN_HKL    # width perpendicular to cut, r.l.u.
     default_step_hkl: float = DEFAULT_STEP_HKL  # step along cut, r.l.u.
+    # Last folders used for importing .img files and exporting peak-report CSVs,
+    # remembered across sessions so the file dialogs reopen where the user left off.
+    last_import_dir: str = ""
+    last_export_dir: str = ""
 
     def bin_for(self, mode: str) -> float:
         return self.default_bin_hkl if mode == "hkl" else self.default_bin_px
@@ -78,6 +82,8 @@ class AppConfig:
             default_step_px=_num("default_step_px", legacy_step),
             default_bin_hkl=_num("default_bin_hkl", DEFAULT_BIN_HKL),
             default_step_hkl=_num("default_step_hkl", DEFAULT_STEP_HKL),
+            last_import_dir=str(data.get("last_import_dir") or ""),
+            last_export_dir=str(data.get("last_export_dir") or ""),
         )
 
 
