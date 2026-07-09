@@ -89,6 +89,17 @@ class ImgReaderApp(QMainWindow):
     # Background annulus thickness (pixels) sampled just outside the circle when a
     # user drags/resizes an area ROI (live recompute, no re-expansion).
     AREA_BG_RING = 4
+    # Overlay fade: inactive cuts/areas normally render clearly; while a new cut/area
+    # is being placed they dim uniformly so they don't clutter the placement, then pop
+    # back. Both apply to the line, markers, and label together.
+    NORMAL_OVERLAY_OPACITY = 0.85
+    DIMMED_OVERLAY_OPACITY = 0.3
+    # Bin viz: draw individual integration boxes only while each is at least this many
+    # screen pixels long; below it a single swath outline is shown instead of a smear.
+    MIN_BIN_SCREEN_PX = 5.0
+    # Bin viz: debounce (ms) for redrawing bins on pan/zoom so rapid view changes
+    # don't thrash the renderer.
+    BINS_REDRAW_DEBOUNCE_MS = 40
 
     # UI elements populated by dock factory helpers
     image_view: Any
@@ -143,7 +154,6 @@ class ImgReaderApp(QMainWindow):
         self.cut_line: DraggableCutLine | None = None  # Line connecting the markers
         self.current_cut_coords = None  # (x1, y1, x2, y2) in view coordinates
         self.current_cut_image_coords = None  # (x1, y1, x2, y2) in image pixel space
-        self.cut_boxes = []  # Visual representation of integration boxes
         self.preview_line = None  # Temporary preview line while placing markers
         self.active_cut_index = -1
         self.fix_horizontal = False
@@ -164,6 +174,12 @@ class ImgReaderApp(QMainWindow):
         self._crosshair_pen.setCosmetic(True)
         self.cut_overlays: list[dict[str, pg.GraphicsObject | None]] = []
         self._cut_shortcuts: list[QShortcut] = []
+        # Center 'X' marker on the active cut's midpoint (created lazily, follows drags).
+        self.cut_center_marker: pg.ScatterPlotItem | None = None
+        # Bin viz: single cached curve item + its source geometry, redrawn on view change.
+        self._cut_boxes_item: pg.PlotCurveItem | None = None
+        self._cut_box_geom: tuple | None = None
+        self._bins_redraw_timer: QTimer | None = None
 
         # Integrated-area (2-D circle) state.
         self.area_mode_active = False       # click-to-drop an integration circle
@@ -680,13 +696,9 @@ class ImgReaderApp(QMainWindow):
 
     def _activate_workspace_path(self, path: str) -> None:
         """Make ``path`` the active image, swapping its cuts in/out."""
-        # Cancel an in-progress cut so half-placed markers are discarded, not saved.
-        if self.cut_mode_active:
-            self.cut_mode_active = False
-            self._clear_cut_markers()
-            self.cuts_dock.make_cut_btn.setText("Make Cut")
-            self._remove_preview_line()
-            self._set_crosshair_visible(False)
+        # Cancel an in-progress cut/area/autocut so half-placed markers are discarded.
+        if self.cut_mode_active or self.area_mode_active or self.autocut_mode_active:
+            self._cancel_active_placement()
 
         # Capture the outgoing file's cuts + areas before the lists are repopulated.
         self._store_current_file_cuts()
@@ -1355,6 +1367,7 @@ class ImgReaderApp(QMainWindow):
         filled: bool,
         size: float = 8.0,
         z_offset: float = 0.0,
+        symbol: str = 'o',
     ) -> pg.ScatterPlotItem:
         pen_width = 1.8 if filled else 1.4
         pen = pg.mkPen(color, width=pen_width)
@@ -1366,7 +1379,7 @@ class ImgReaderApp(QMainWindow):
         marker = pg.ScatterPlotItem(
             [x],
             [y],
-            symbol='o',
+            symbol=symbol,
             size=size,
             pen=pen,
             brush=pg.mkBrush(brush_color),
@@ -1376,6 +1389,32 @@ class ImgReaderApp(QMainWindow):
         marker.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self._add_plot_item(marker)
         return marker
+
+    def _update_active_center_marker(self) -> None:
+        """Draw/move an 'X' at the active cut's midpoint; hide it when no cut is active."""
+        if not hasattr(self, "image_view"):
+            return
+        coords = self.current_cut_coords
+        if coords is None or self.active_cut_index < 0:
+            self._remove_active_center_marker()
+            return
+        x1, y1, x2, y2 = coords
+        mx = (float(x1) + float(x2)) / 2.0
+        my = (float(y1) + float(y2)) / 2.0
+        color = self._color_for_cut_index(self.active_cut_index)
+        if self.cut_center_marker is None:
+            self.cut_center_marker = self._create_overlay_marker(
+                mx, my, color, filled=False, size=12.0, symbol='x', z_offset=94.0
+            )
+            self.cut_center_marker.setOpacity(1.0)
+        else:
+            self.cut_center_marker.setData([mx], [my])
+            self.cut_center_marker.setPen(pg.mkPen(color, width=1.8))
+
+    def _remove_active_center_marker(self) -> None:
+        if self.cut_center_marker is not None:
+            self._remove_plot_item(self.cut_center_marker)
+            self.cut_center_marker = None
 
     def _refresh_marker_positions(self) -> None:
         # Re-anchoring markers to their (unchanged) data coords on a view range change
@@ -1389,6 +1428,9 @@ class ImgReaderApp(QMainWindow):
             self._suppress_marker_callback = prev
 
     def _on_view_range_changed(self, *_: Any) -> None:
+        # Bins re-cull to the new FOV / zoom (debounced) even when no markers exist,
+        # e.g. a restored active cut.
+        self._schedule_bins_redraw()
         if not self.cut_markers:
             return
         self._refresh_marker_positions()
@@ -1476,6 +1518,49 @@ class ImgReaderApp(QMainWindow):
         current_item.setData(Qt.ItemDataRole.UserRole, cut_data)
         self._schedule_session_save()
 
+    def _placing_new_element(self) -> bool:
+        """True while a new cut/area is being placed (any placement mode active)."""
+        return bool(self.cut_mode_active or self.area_mode_active or self.autocut_mode_active)
+
+    def _inactive_overlay_opacity(self) -> float:
+        """Dim inactive overlays while placing a new element; normal otherwise."""
+        return self.DIMMED_OVERLAY_OPACITY if self._placing_new_element() else self.NORMAL_OVERLAY_OPACITY
+
+    def _refresh_all_overlays(self) -> None:
+        """Rebuild both cut and area overlays so the current fade level is applied."""
+        self._rebuild_cut_overlays()
+        self._rebuild_area_overlays()
+
+    def _deselect_active_for_placement(self) -> None:
+        """Drop the active cut/area to faded overlays before a new element is placed.
+
+        Entering placement mode removes the active cut's draggable line/markers (and
+        the area ROI); without this the just-finished element would vanish entirely
+        (no active graphic, no rebuilt overlay) until the new one is completed, while
+        older elements stayed faded — the inconsistent fade users saw. Rebuilding with
+        no active index renders every existing cut/area as a uniform faded overlay.
+        Constraint/template state is left intact so the new cut inherits it.
+        """
+        if self.active_cut_index >= 0 or self.current_cut_coords is not None:
+            self.active_cut_index = -1
+            self.current_cut_coords = None
+            lst = self.cuts_dock.cuts_list
+            prev = lst.blockSignals(True)
+            lst.clearSelection()
+            lst.setCurrentRow(-1)
+            lst.blockSignals(prev)
+        if self.active_area_index >= 0:
+            self._clear_active_area_roi()
+            self.active_area_index = -1
+            alst = self.areas_dock.areas_list
+            prev = alst.blockSignals(True)
+            alst.clearSelection()
+            alst.setCurrentRow(-1)
+            alst.blockSignals(prev)
+        # Always rebuild both so the dim-while-placing level applies even when no
+        # element was active (existing cuts/areas still need to fade for placement).
+        self._refresh_all_overlays()
+
     def _on_make_cut_clicked(self) -> None:
         """Handle the 'Make Cut' button click."""
         if not self.vm.model.is_open():
@@ -1496,9 +1581,13 @@ class ImgReaderApp(QMainWindow):
             # Clear previous markers
             self._clear_cut_markers()
             self._remove_preview_line()
+            # Deselect the active cut/area so it shows as a faded overlay (not vanished)
+            # while the new cut is being placed.
+            self._deselect_active_for_placement()
             self.cuts_dock.make_cut_btn.setText("Cancel Cut")
-            self.status_label.setText("Cut mode: click to place START point (green), then END point (magenta)")
-            
+            self.status_label.setText("Cut mode: click to place START point (green), then END point (magenta). Right-click to cancel.")
+            self._set_viewbox_menu_enabled(False)
+
             # Connect click handler for placing markers
             if not hasattr(self.image_view.scene, '_cut_click_connected'):
                 self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
@@ -1509,10 +1598,42 @@ class ImgReaderApp(QMainWindow):
             self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
             self._remove_preview_line()
             self._set_crosshair_visible(False)
-    
+            self._set_viewbox_menu_enabled(True)
+            self._refresh_all_overlays()
+
+    def _set_viewbox_menu_enabled(self, enabled: bool) -> None:
+        """Toggle pyqtgraph's right-click context menu so right-click can cancel placement."""
+        if not hasattr(self, "image_view"):
+            return
+        try:
+            self.image_view.getView().setMenuEnabled(bool(enabled))
+        except Exception:
+            pass
+
+    def _cancel_active_placement(self) -> None:
+        """Abort any in-progress cut/area/autocut placement and restore normal state."""
+        self.cut_mode_active = False
+        self.autocut_mode_active = False
+        self.area_mode_active = False
+        self.cuts_dock.make_cut_btn.setText("Make Cut")
+        self.cuts_dock.set_autocut_mode(False)
+        self.areas_dock.set_area_mode(False)
+        self._clear_cut_markers()
+        self._remove_preview_line()
+        self._set_crosshair_visible(False)
+        self._set_viewbox_menu_enabled(True)
+        self._refresh_all_overlays()
+        self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
+
     def _on_plot_clicked_for_cut(self, event) -> None:
         """Handle plot clicks when in cut mode, autocut mode, or area mode."""
         if not (self.cut_mode_active or self.autocut_mode_active or self.area_mode_active):
+            return
+
+        # Right-click aborts an in-progress placement (even after the first point).
+        if event.button() == Qt.MouseButton.RightButton:
+            self._cancel_active_placement()
+            event.accept()
             return
 
         # Get click position in data coordinates
@@ -1563,11 +1684,15 @@ class ImgReaderApp(QMainWindow):
                 self._clear_cut_markers()
             self._remove_preview_line()
             self._set_crosshair_visible(False)
+            self._deselect_active_for_placement()
             if not hasattr(self.image_view.scene, '_cut_click_connected'):
                 self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
                 self.image_view.scene._cut_click_connected = True
-            self.status_label.setText("Autocut: click near a peak to drop X + Y cuts through it.")
+            self._set_viewbox_menu_enabled(False)
+            self.status_label.setText("Autocut: click near a peak to drop X + Y cuts through it. Right-click to cancel.")
         else:
+            self._set_viewbox_menu_enabled(True)
+            self._refresh_all_overlays()
             self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
 
     def _on_autocut_click(self, cx: float, cy: float) -> None:
@@ -1646,11 +1771,15 @@ class ImgReaderApp(QMainWindow):
                 self.cuts_dock.set_autocut_mode(False)
             self._remove_preview_line()
             self._set_crosshair_visible(False)
+            self._deselect_active_for_placement()
             if not hasattr(self.image_view.scene, '_cut_click_connected'):
                 self.image_view.scene.sigMouseClicked.connect(self._on_plot_clicked_for_cut)
                 self.image_view.scene._cut_click_connected = True
-            self.status_label.setText("Integrate Area: click near a peak to grow an integration circle.")
+            self._set_viewbox_menu_enabled(False)
+            self.status_label.setText("Integrate Area: click near a peak to grow an integration circle. Right-click to cancel.")
         else:
+            self._set_viewbox_menu_enabled(True)
+            self._refresh_all_overlays()
             self.status_label.setText(f"Loaded file: {os.path.basename(self.current_filepath or '')}")
 
     def _area_r_max(self, cx: float, cy: float) -> int:
@@ -1861,6 +1990,7 @@ class ImgReaderApp(QMainWindow):
         if not hasattr(self, "image_view"):
             return
         self._clear_area_overlays()
+        inactive_op = self._inactive_overlay_opacity()
         for idx in range(self.areas_dock.areas_list.count()):
             item = self.areas_dock.areas_list.item(idx)
             if item is None:
@@ -1888,15 +2018,17 @@ class ImgReaderApp(QMainWindow):
                     x=xs, y=ys,
                 )
                 circle.setZValue(1.4)
+                circle.setOpacity(inactive_op)
                 self._add_plot_item(circle)
                 center = self._create_overlay_marker(cx, cy, color, filled=True, size=6.0)
                 if center is not None:
+                    center.setOpacity(inactive_op)
                     self._bind_overlay_click(center, idx)
 
             label = pg.TextItem(text=f"A{idx + 1}", color=color)
             label.setPos(cx + r * 0.7 + 2, cy + r * 0.7 + 2)
             label.setZValue(3.0)
-            label.setOpacity(0.95 if is_active else 0.75)
+            label.setOpacity(0.95 if is_active else inactive_op)
             self._bind_overlay_click(label, idx)
             self._add_plot_item(label)
 
@@ -2089,6 +2221,7 @@ class ImgReaderApp(QMainWindow):
         self.cuts_dock.make_cut_btn.setText("Make Cut")
         self._remove_preview_line()
         self._set_crosshair_visible(False)
+        self._set_viewbox_menu_enabled(True)
         
         # Add to cuts list
         new_index = self.cuts_dock.cuts_list.count()
@@ -2114,11 +2247,13 @@ class ImgReaderApp(QMainWindow):
         self.active_cut_index = new_index
         self._style_active_cut_line()
         self._apply_active_marker_styles()
+        self._update_active_center_marker()
         self.cuts_dock.set_endpoints_enabled(self.vm.has_hkl())
         self._update_endpoint_fields()
 
         self.status_label.setText(f"Cut created: {cut_name}. Drag Start/End markers to refine or adjust parameters.")
-        self._rebuild_cut_overlays()
+        # Placement finished: overlays pop back from the dimmed level to normal.
+        self._refresh_all_overlays()
         self._update_view_mouse_mode()
         self._refresh_peak_report()
         self._schedule_session_save()
@@ -2296,6 +2431,9 @@ class ImgReaderApp(QMainWindow):
 
         # Update visual representation of integration boxes
         self._update_cut_boxes_visualization(x1, y1, x2, y2, bin_size, step_size)
+
+        # Center 'X' tracks the midpoint on every recompute (drag/param change).
+        self._update_active_center_marker()
 
     # ------------------------------------------------------------------
     # Auto-centerer
@@ -2852,74 +2990,160 @@ class ImgReaderApp(QMainWindow):
         bin_size: float,
         step_size: float
     ) -> None:
-        """Draw rectangles showing the integration boxes."""
-        # Clear previous boxes
-        for box in self.cut_boxes:
-            self._remove_plot_item(box)
-        self.cut_boxes.clear()
-        
-        # Calculate line parameters
+        """Store the integration-box geometry and (re)draw the cached bin item.
+
+        Geometry is captured here so pure view changes (pan/zoom) can re-cull and
+        redraw the same cached curve item without recomputing the cut profile.
+        """
         dx = x2 - x1
         dy = y2 - y1
-        line_length = np.sqrt(dx**2 + dy**2)
-        
-        if line_length < 1e-6:
+        line_length = float(np.hypot(dx, dy))
+        if line_length < 1e-6 or step_size <= 0:
+            self._clear_cut_boxes()
             return
-        
-        # Unit vectors. A U/V-locked cut bins across the conjugate crystal axis, so
-        # the box width follows that (oblique) direction rather than pixel-perp.
+
         ux = dx / line_length
         uy = dy / line_length
+        # A U/V-locked cut bins across the conjugate crystal axis, so the box width
+        # follows that (oblique) direction rather than pixel-perp.
         perp_dir = self._conjugate_axis_dir()
         if perp_dir is not None:
             pnorm = float(np.hypot(perp_dir[0], perp_dir[1]))
             px, py = (perp_dir[0] / pnorm, perp_dir[1] / pnorm) if pnorm > 1e-9 else (-uy, ux)
         else:
-            px = -uy
-            py = ux
+            px, py = -uy, ux
 
-        # Number of bins
-        num_bins = max(1, int(np.ceil(line_length / step_size)))
-        
-        # Draw each box (limit to reasonable number for performance)
-        max_boxes_to_draw = 50
-        step_for_drawing = max(1, num_bins // max_boxes_to_draw)
-        
-        for bin_idx in range(0, min(num_bins, max_boxes_to_draw * step_for_drawing), step_for_drawing):
-            t = (bin_idx + 0.5) * step_size
-            if t > line_length:
-                break
-            
-            center_x = x1 + t * ux
-            center_y = y1 + t * uy
-            
-            # Create box corners
-            half_length = step_size / 2.0
-            half_width = bin_size / 2.0
-            
-            corners_x = [
-                center_x - half_length * ux - half_width * px,
-                center_x + half_length * ux - half_width * px,
-                center_x + half_length * ux + half_width * px,
-                center_x - half_length * ux + half_width * px,
-                center_x - half_length * ux - half_width * px,  # Close the box
-            ]
-            corners_y = [
-                center_y - half_length * uy - half_width * py,
-                center_y + half_length * uy - half_width * py,
-                center_y + half_length * uy + half_width * py,
-                center_y - half_length * uy + half_width * py,
-                center_y - half_length * uy - half_width * py,  # Close the box
-            ]
-            
-            # Draw box
-            box = pg.PlotDataItem(
-                corners_x, corners_y,
-                pen=pg.mkPen('y', width=1, style=Qt.PenStyle.DotLine)
+        self._cut_box_geom = {
+            'x1': x1, 'y1': y1,
+            'ux': ux, 'uy': uy, 'px': px, 'py': py,
+            'bin_size': float(bin_size), 'step_size': float(step_size),
+            'line_length': line_length,
+        }
+        self._redraw_cut_boxes()
+
+    def _ensure_cut_boxes_item(self) -> pg.PlotCurveItem:
+        """Lazily create the single cached curve item that draws every bin outline."""
+        if self._cut_boxes_item is None:
+            item = pg.PlotCurveItem(
+                pen=pg.mkPen('y', width=1, style=Qt.PenStyle.DotLine),
+                connect='finite',  # NaN separators break the polyline between boxes
             )
-            self._add_plot_item(box)
-            self.cut_boxes.append(box)
-    
+            item.setZValue(2.0)
+            self._add_plot_item(item)
+            self._cut_boxes_item = item
+        return self._cut_boxes_item
+
+    def _clear_cut_boxes(self) -> None:
+        """Remove the cached bin item and forget its geometry."""
+        if self._cut_boxes_item is not None:
+            self._remove_plot_item(self._cut_boxes_item)
+            self._cut_boxes_item = None
+        self._cut_box_geom = None
+
+    def _schedule_bins_redraw(self) -> None:
+        """Debounce bin redraws triggered by rapid pan/zoom view changes."""
+        if self._cut_box_geom is None:
+            return
+        if self._bins_redraw_timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._redraw_cut_boxes)
+            self._bins_redraw_timer = timer
+        self._bins_redraw_timer.start(self.BINS_REDRAW_DEBOUNCE_MS)
+
+    def _visible_t_range(
+        self, x1: float, y1: float, ux: float, uy: float, line_length: float, pad: float
+    ) -> tuple[float, float] | None:
+        """Clip the cut line to the padded viewport; return the visible ``t`` interval.
+
+        Liang-Barsky parametric clip so we only build boxes that are actually on
+        screen, keeping the work bounded by the FOV rather than the total bin count.
+        """
+        if not hasattr(self, "image_view"):
+            return 0.0, line_length
+        (rx0, rx1), (ry0, ry1) = self.image_view.getView().viewRange()
+        rx0 -= pad; rx1 += pad; ry0 -= pad; ry1 += pad
+        t0, t1 = 0.0, line_length
+        for p, q in ((-ux, x1 - rx0), (ux, rx1 - x1), (-uy, y1 - ry0), (uy, ry1 - y1)):
+            if abs(p) < 1e-12:
+                if q < 0:
+                    return None  # line parallel to this edge and fully outside it
+                continue
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return None
+                t0 = max(t0, r)
+            else:
+                if r < t0:
+                    return None
+                t1 = min(t1, r)
+        if t0 > t1:
+            return None
+        return t0, t1
+
+    def _bin_screen_length(self, ux: float, uy: float, step_size: float) -> float:
+        """On-screen length (pixels) of one bin along the cut, for the zoom gate."""
+        if not hasattr(self, "image_view"):
+            return float('inf')
+        xps, yps = self.image_view.getView().viewPixelSize()
+        if xps <= 0 or yps <= 0:
+            return float('inf')
+        return float(np.hypot(step_size * ux / xps, step_size * uy / yps))
+
+    def _redraw_cut_boxes(self) -> None:
+        """Rebuild the cached bin item from stored geometry, culled to the FOV.
+
+        Draws every visible bin as an outlined box when each is large enough on
+        screen; when zoomed out past ``MIN_BIN_SCREEN_PX`` it falls back to a single
+        swath outline (line length x bin width) so the region stays visible.
+        """
+        geom = self._cut_box_geom
+        if geom is None or not hasattr(self, "image_view"):
+            return
+        item = self._ensure_cut_boxes_item()
+
+        x1, y1 = geom['x1'], geom['y1']
+        ux, uy, px, py = geom['ux'], geom['uy'], geom['px'], geom['py']
+        bin_size, step_size, line_length = geom['bin_size'], geom['step_size'], geom['line_length']
+        half_width = bin_size / 2.0
+
+        def box(cx: float, cy: float, half_len: float) -> tuple[list[float], list[float]]:
+            hx, hy = half_len * ux, half_len * uy
+            wx, wy = half_width * px, half_width * py
+            xs = [cx - hx - wx, cx + hx - wx, cx + hx + wx, cx - hx + wx, cx - hx - wx, float('nan')]
+            ys = [cy - hy - wy, cy + hy - wy, cy + hy + wy, cy - hy + wy, cy - hy - wy, float('nan')]
+            return xs, ys
+
+        xs: list[float] = []
+        ys: list[float] = []
+
+        if self._bin_screen_length(ux, uy, step_size) < self.MIN_BIN_SCREEN_PX:
+            # Zoomed out: one swath outline instead of an unreadable smear of bins.
+            cx = x1 + (line_length / 2.0) * ux
+            cy = y1 + (line_length / 2.0) * uy
+            bx, by = box(cx, cy, line_length / 2.0)
+            xs.extend(bx); ys.extend(by)
+        else:
+            trange = self._visible_t_range(x1, y1, ux, uy, line_length, pad=max(bin_size, step_size))
+            if trange is not None:
+                t0, t1 = trange
+                first = max(0, int(np.floor(t0 / step_size)))
+                last = int(np.ceil(t1 / step_size))
+                half_len = step_size / 2.0
+                for bin_idx in range(first, last):
+                    t = (bin_idx + 0.5) * step_size
+                    if t > line_length:
+                        break
+                    bx, by = box(x1 + t * ux, y1 + t * uy, half_len)
+                    xs.extend(bx); ys.extend(by)
+
+        item.setData(
+            x=np.asarray(xs, dtype=float),
+            y=np.asarray(ys, dtype=float),
+            connect='finite',
+        )
+
     def _on_marker_moved(self, marker) -> None:
         """Handle marker position changes (dragging)."""
         if self._suppress_marker_callback:
@@ -3249,11 +3473,10 @@ class ImgReaderApp(QMainWindow):
         if self.cut_line is not None:
             self._remove_plot_item(self.cut_line)
             self.cut_line = None
-        
-        # Clear integration boxes
-        for box in self.cut_boxes:
-            self._remove_plot_item(box)
-        self.cut_boxes.clear()
+
+        # Clear integration boxes and the center marker
+        self._clear_cut_boxes()
+        self._remove_active_center_marker()
 
     def _clear_cut_overlays(self) -> None:
         if not hasattr(self, "image_view"):
@@ -3277,6 +3500,7 @@ class ImgReaderApp(QMainWindow):
         if not hasattr(self, "image_view"):
             return
         self._clear_cut_overlays()
+        inactive_op = self._inactive_overlay_opacity()
         cut_count = self.cuts_dock.cuts_list.count()
         for idx in range(cut_count):
             item = self.cuts_dock.cuts_list.item(idx)
@@ -3313,17 +3537,22 @@ class ImgReaderApp(QMainWindow):
                     y=[y1f, y2f],
                 )
                 overlay_line.setZValue(1.5)
+                overlay_line.setOpacity(inactive_op)
                 self._add_plot_item(overlay_line)
 
                 start_marker = self._create_overlay_marker(x1f, y1f, color, filled=True, size=7.5)
                 end_marker = self._create_overlay_marker(x2f, y2f, color, filled=False, size=7.5)
+                # Uniform fade: override the marker's self-set opacity so line + both
+                # markers + label all recede by the same amount.
+                start_marker.setOpacity(inactive_op)
+                end_marker.setOpacity(inactive_op)
 
             label = pg.TextItem(text=str(idx + 1), color=color)
             mid_x = (x1f + x2f) / 2.0
             mid_y = (y1f + y2f) / 2.0
             label.setPos(mid_x + 4, mid_y + 4)
             label.setZValue((overlay_line.zValue() + 1) if overlay_line is not None else 3.0)
-            label.setOpacity(0.95 if is_active else 0.75)
+            label.setOpacity(0.95 if is_active else inactive_op)
             self._bind_overlay_click(label, idx)
             self._add_plot_item(label)
 

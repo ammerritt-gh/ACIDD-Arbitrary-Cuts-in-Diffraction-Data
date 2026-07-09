@@ -7,6 +7,3 @@
 - One cut, multiple peaks
 - Save last used import/export locations
 - Select several rows in peak report to just report those
-- Bin visuals not great
-- Mark center of the peaks
-- When adding a new cut, display other cuts
