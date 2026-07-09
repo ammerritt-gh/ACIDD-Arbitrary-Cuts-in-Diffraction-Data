@@ -30,6 +30,7 @@ from acidd.peak_fit import (
     find_profile_peaks,
     peak_stands_out,
     pseudo_voigt_area,
+    PeakFit,
 )
 from acidd.peak_find_2d import snap_to_local_max, find_peak_2d
 from acidd.integrate_area import disk_sum, shell_means, expand_radius
@@ -42,6 +43,7 @@ from acidd.views.draggable_marker import DraggableMarker
 from acidd.views.cut_profile_dock import CutProfileDock
 from acidd.views.peak_report_dock import PeakReportDock
 from acidd.views.settings_dialog import SettingsDialog
+from acidd.views.peak_confirm_dialog import PeakConfirmDialog
 from acidd.views.draggable_cut_line import DraggableCutLine
 
 
@@ -842,10 +844,18 @@ class ImgReaderApp(QMainWindow):
         self.active_cut_index = -1
         stored = [dict(c) for c in self._file_cuts.get(path, [])]
         self._ensure_numbers(stored)
-        for cut_data in stored:
-            self.cuts_dock.add_cut_to_list(self._cut_label(cut_data), cut_data)
-        # add_cut_to_list selects each item as it is added; leave no cut active so
-        # the restored cuts render as static overlays until the user picks one.
+        # add_cut_to_list selects each item as it is added; block the list's signals
+        # so each add does not fire a full (and here pointless) selection cycle
+        # (compute_cut + fit + overlay rebuild). We deselect everything right after.
+        lst = self.cuts_dock.cuts_list
+        blocked = lst.blockSignals(True)
+        try:
+            for cut_data in stored:
+                self.cuts_dock.add_cut_to_list(self._cut_label(cut_data), cut_data)
+        finally:
+            lst.blockSignals(blocked)
+        # Leave no cut active so the restored cuts render as static overlays until
+        # the user picks one.
         self._clear_active_cut_selection()
         self._refresh_peak_report()
 
@@ -2556,7 +2566,7 @@ class ImgReaderApp(QMainWindow):
             self._on_marker_moved(None)
 
             self._store_cut_fit(self.active_cut_index, (nx1, ny1, nx2, ny2), fit)
-            self._display_active_cut_fit(note_estimate=(fit.method == "estimate"))
+            self._display_active_cut_fit(note_estimate=(fit.method == "estimate"), fit=fit)
             self._refresh_peak_report()
 
     def _on_fit_cut_clicked(self) -> None:
@@ -2578,16 +2588,46 @@ class ImgReaderApp(QMainWindow):
             # only record and report the fitted peak.
             self._store_cut_fit(self.active_cut_index, fit_coords, fit)
             self._display_active_cut_fit(
-                note_estimate=(fit.method == "estimate"), center_coords=fit_coords
+                note_estimate=(fit.method == "estimate"), center_coords=fit_coords, fit=fit
             )
             self._refresh_peak_report()
 
-    def _display_active_cut_fit(self, note_estimate: bool = False, center_coords=None) -> None:
-        """Re-fit the (now-centered) active cut and overlay the fit on the profile.
+    @staticmethod
+    def _fit_from_stored(stored: dict) -> PeakFit | None:
+        """Rebuild a :class:`PeakFit` from a stored ``'fit'`` dict, or None.
 
-        The fit is done on the same profile that is drawn (the cut's own step) so the
-        overlay matches the data in both width and amplitude — integrated intensity
-        scales with the step, so a differently-sampled fit would not line up.
+        Returns None when the dict predates ``center_t`` (or lacks a core param),
+        so the caller falls back to a one-off refit.
+        """
+        if not isinstance(stored, dict):
+            return None
+        try:
+            return PeakFit(
+                center=float(stored['center_t']),
+                height=float(stored['height']),
+                fwhm=float(stored['fwhm']),
+                eta=float(stored['eta']),
+                background=float(stored['background']),
+                ok=True,
+                method=str(stored.get('method', 'pseudo_voigt')),
+                center_err=float(stored.get('center_err', float('nan'))),
+                height_err=float(stored.get('height_err', float('nan'))),
+                fwhm_err=float(stored.get('fwhm_err', float('nan'))),
+                eta_err=float(stored.get('eta_err', float('nan'))),
+                background_err=float(stored.get('background_err', float('nan'))),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _display_active_cut_fit(self, note_estimate: bool = False, center_coords=None,
+                                fit: PeakFit | None = None) -> None:
+        """Overlay the active cut's fit on the profile, reusing stored params.
+
+        The overlay must line up with the drawn profile (the cut's own step) in both
+        width and amplitude, since integrated intensity scales with the step. The
+        profile is always re-sampled (cheap), but the fit itself is reused: a passed
+        ``fit`` (from a just-run Fit/Auto-center), else rebuilt from the active cut's
+        stored ``'fit'`` dict, and only refit as a last resort (e.g. old sessions).
         """
         if self.current_cut_coords is None:
             return
@@ -2597,7 +2637,13 @@ class ImgReaderApp(QMainWindow):
         if sample is None:
             return
         t, intensities, _, _, _ = sample
-        fit = fit_pseudo_voigt(t, intensities)
+        if fit is None and 0 <= self.active_cut_index < self.cuts_dock.cuts_list.count():
+            item = self.cuts_dock.cuts_list.item(self.active_cut_index)
+            data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            if isinstance(data, dict):
+                fit = self._fit_from_stored(data.get('fit'))
+        if fit is None:
+            fit = fit_pseudo_voigt(t, intensities)
 
         # Overlay the fitted model, mapped onto whatever x-axis the profile uses.
         axis = self.vm.format_cut_axis(x1, y1, x2, y2, step_px)
@@ -2664,6 +2710,7 @@ class ImgReaderApp(QMainWindow):
         data['fit'] = {
             'center_px': [float(cx), float(cy)],
             'center_hkl': center_hkl,
+            'center_t': float(fit.center),  # peak center along the cut (px); rebuilds the overlay
             'direction': direction,
             'angle_deg': angle_deg,
             'integrated': float(pseudo_voigt_area(fit.height, fit.fwhm, fit.eta)),
@@ -3006,13 +3053,14 @@ class ImgReaderApp(QMainWindow):
                 return
             t, intensities, ux, uy, line_len = sample
             peak_idx = find_profile_peaks(t, intensities, include_edges=True)
-            if len(peak_idx) < 2:
-                self.status_label.setText("Split: fewer than two peaks found; try Auto-center instead.")
+            if len(peak_idx) < 1:
+                self.status_label.setText("Split: no peaks found; try Auto-center instead.")
                 return
 
             # Isolate each peak in a window bounded by the midpoints to its neighbours,
             # then auto-center/trim within that window so neighbours don't contaminate it.
             peak_t = [float(t[i]) for i in peak_idx]
+            confirm = self.app_config.confirm_split_peaks
             results = []
             for k, tc in enumerate(peak_t):
                 self.status_label.setText(f"⏳ ACIDD is fitting peak {k + 1}/{len(peak_t)}…")
@@ -3022,10 +3070,24 @@ class ImgReaderApp(QMainWindow):
                 wx1, wy1 = x1 + left * ux, y1 + left * uy
                 wx2, wy2 = x1 + right * ux, y1 + right * uy
                 res = self._autocenter_endpoints(wx1, wy1, wx2, wy2, bin_px, step_px)
-                if res is not None:
-                    results.append(res)
-            if len(results) < 2:
-                self.status_label.setText("Split: could not isolate multiple peaks; cut unchanged.")
+                if res is None:
+                    continue
+                if confirm:
+                    outcome = self._confirm_split_peak(k + 1, len(peak_t), res, bin_px, step_fit)
+                    if outcome == "cancel":
+                        self.status_label.setText("Split cancelled; cut unchanged.")
+                        return
+                    if outcome == "deny":
+                        continue
+                    if outcome == "accept_all":
+                        confirm = False  # accept the rest of this run without asking
+                    elif outcome == "always":
+                        confirm = False
+                        self.app_config.confirm_split_peaks = False  # persist off
+                        self._schedule_session_save()
+                results.append(res)
+            if len(results) < 1:
+                self.status_label.setText("Split: could not isolate a peak; cut unchanged.")
                 return
 
             # Replace the source cut with one cut per isolated peak.
@@ -3035,13 +3097,53 @@ class ImgReaderApp(QMainWindow):
             self.cuts_dock.cuts_list.takeItem(source_index)
 
             first_new = self.cuts_dock.cuts_list.count()
-            for coords, fit in results:
-                self._add_fitted_cut(coords, source_data, fit)
-            self.cuts_dock.cuts_list.setCurrentRow(first_new)
+            # Block signals so each added cut does not fire its own selection cycle;
+            # select the first new cut once, after the batch.
+            lst = self.cuts_dock.cuts_list
+            blocked = lst.blockSignals(True)
+            try:
+                for coords, fit in results:
+                    self._add_fitted_cut(coords, source_data, fit)
+            finally:
+                lst.blockSignals(blocked)
+            lst.setCurrentRow(first_new)
             self._rebuild_cut_overlays()
             self._refresh_peak_report()
             self._schedule_session_save()
-            self.status_label.setText(f"Split into {len(results)} cuts, one per peak.")
+            noun = "cut" if len(results) == 1 else "cuts"
+            self.status_label.setText(f"Split into {len(results)} {noun}, one per peak.")
+
+    def _confirm_split_peak(self, index: int, total: int, res, bin_px: float,
+                            step_fit: float) -> str:
+        """Prompt the user to accept/deny one candidate peak; return the outcome.
+
+        Draws a transient yellow highlight over the candidate window on the main
+        image and shows :class:`PeakConfirmDialog` with a preview of the trimmed
+        profile. Returns ``"accept" | "deny" | "accept_all" | "always" | "cancel"``.
+        """
+        (nx1, ny1, nx2, ny2), fit = res
+        highlight = pg.PlotCurveItem(x=[nx1, nx2], y=[ny1, ny2],
+                                     pen=pg.mkPen('y', width=3))
+        highlight.setZValue(10)
+        self._add_plot_item(highlight)
+        cx, cy = 0.5 * (nx1 + nx2), 0.5 * (ny1 + ny2)
+        dot = self._create_overlay_marker(cx, cy, QColor("yellow"),
+                                          filled=True, size=11.0, z_offset=6.0)
+
+        sample = self._sample_profile(nx1, ny1, nx2, ny2, bin_px, step_fit)
+        preview_x, preview_y = (sample[0], sample[1]) if sample is not None else (None, None)
+        dlg = PeakConfirmDialog(index, total, preview_x, preview_y, fit,
+                                x_label="Distance (px)", parent=self)
+        # We're inside self._busy(): drop the wait cursor while the modal is up,
+        # then restore it so the enclosing context's cleanup stays balanced.
+        QApplication.restoreOverrideCursor()
+        try:
+            dlg.exec()
+        finally:
+            QApplication.setOverrideCursor(QCursor(Qt.CursorShape.WaitCursor))
+            self._remove_plot_item(highlight)
+            self._remove_plot_item(dot)
+        return dlg.outcome
 
     def _update_cut_boxes_visualization(
         self,
@@ -3650,10 +3752,14 @@ class ImgReaderApp(QMainWindow):
         if cut_data is None:
             return
         
-        # Remove from list
+        # Remove from list. Block signals so takeItem's auto-select of a neighbor
+        # does not fire a full selection cycle (compute_cut + fit + overlay rebuild)
+        # that we immediately discard below by clearing markers + blanking the plot.
+        lst = self.cuts_dock.cuts_list
+        blocked = lst.blockSignals(True)
         self.cuts_dock.remove_current_cut()
-        if self.cuts_dock.cuts_list.count() == 0:
-            self.active_cut_index = -1
+        lst.blockSignals(blocked)
+        self.active_cut_index = -1  # nothing active after a delete
         
         # Clear markers and plot if this was the active cut
         self._clear_cut_markers()

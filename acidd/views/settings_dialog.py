@@ -114,6 +114,17 @@ class SettingsDialog(QDialog):
         folders_grid.setColumnStretch(1, 1)
         layout.addWidget(folders_group)
 
+        # --- Split Peaks --------------------------------------------------------
+        split_group = QGroupBox("Split Peaks")
+        split_layout = QVBoxLayout(split_group)
+        self.confirm_split_check = QCheckBox("Confirm each peak when splitting")
+        self.confirm_split_check.setChecked(config.confirm_split_peaks)
+        self.confirm_split_check.setToolTip(
+            "Show an accept/deny dialog for each detected peak. "
+            "The dialog's “Always accept” button turns this off.")
+        split_layout.addWidget(self.confirm_split_check)
+        layout.addWidget(split_group)
+
         # --- OK / Cancel --------------------------------------------------------
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -191,4 +202,5 @@ class SettingsDialog(QDialog):
             default_step_hkl=self._vals["hkl"][1],
             last_import_dir=self.import_dir_edit.text().strip(),
             last_export_dir=self.export_dir_edit.text().strip(),
+            confirm_split_peaks=self.confirm_split_check.isChecked(),
         )

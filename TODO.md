@@ -1,6 +1,4 @@
 - Autofind all peaks in the image
 - Peak cuts as regions/2D areas with the 1D nested inside
 - Auto-recenter when applying template (what happens to missed ones?)
-- In-progress indicator
-- Split peaks didn't work, no log entry? (Fewer than two peaks found, but definitely had multiple peaks. How do we handle multiple peaks of widely varying intensity?)
 - One cut, multiple peaks

@@ -13,6 +13,7 @@ Pure numpy/scipy (no Qt) so it is unit-testable in isolation.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -141,7 +142,7 @@ def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
 
     guess = _estimate(x, y)
     try:
-        from scipy.optimize import curve_fit  # lazy: keep scipy optional
+        from scipy.optimize import curve_fit, OptimizeWarning  # lazy: keep scipy optional
     except Exception:
         return guess
 
@@ -158,10 +159,14 @@ def fit_pseudo_voigt(x, y, err=None) -> PeakFit:
     if err is not None and np.all(np.isfinite(err)) and np.all(err > 0):
         sigma = err
     try:
-        popt, pcov = curve_fit(
-            model, x, y, p0=p0, bounds=bounds, sigma=sigma,
-            absolute_sigma=sigma is not None, maxfev=8000,
-        )
+        # A singular/poorly-conditioned covariance is handled below (NaN errors),
+        # so its OptimizeWarning is noise -- silence just that, just here.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OptimizeWarning)
+            popt, pcov = curve_fit(
+                model, x, y, p0=p0, bounds=bounds, sigma=sigma,
+                absolute_sigma=sigma is not None, maxfev=8000,
+            )
     except Exception:
         return guess
 
@@ -204,6 +209,33 @@ def peak_stands_out(intensities, height, *, min_dyn_frac: float = 0.1, min_snr: 
     return not (noise > 0 and height < min_snr * noise)
 
 
+# The prominence gate never drops below the background level, estimated as
+# median + BACKGROUND_MAD_K*MAD over the *non-zero* samples (diffraction
+# backgrounds are exactly 0 for most samples, which collapses a plain MAD). This
+# keeps iterative peeling from turning low background bumps into peaks once a
+# dominant peak is flattened, while still admitting genuine faint peaks that a
+# global-range-scaled floor would reject when one peak dwarfs the rest.
+BACKGROUND_MAD_K = 6.0
+
+# Candidates narrower than this (in samples, measured at half-max) are dropped as
+# single-sample spikes rather than real peaks.
+MIN_PEAK_WIDTH_SAMPLES = 1.5
+
+
+def _background_floor(y) -> float:
+    """Background level from the non-zero samples: ``median + K*MAD``.
+
+    Ignores exact-zero samples so a sparse profile (mostly-zero baseline with a
+    few peaks) yields the fluctuation level of the real 'grass', not 0.
+    """
+    pos = y[y > 1e-9]
+    if pos.size < 3:
+        return 0.0
+    m = float(np.median(pos))
+    mad = 1.4826 * float(np.median(np.abs(pos - m)))
+    return m + BACKGROUND_MAD_K * mad
+
+
 def find_profile_peaks(
     x,
     y,
@@ -212,14 +244,17 @@ def find_profile_peaks(
     min_separation: float | None = None,
     max_peaks: int = 12,
     include_edges: bool = False,
+    iterative: bool = True,
 ) -> list[int]:
     """Indices of peaks along a 1-D profile ``(x, y)``, sorted by position.
 
     A peak must rise a *prominence* of at least
-    ``max(min_prominence_frac*dynamic_range, 4*MAD_noise)`` above its surroundings,
-    and neighbouring peaks must be at least ``min_separation`` apart in ``x``
-    (defaults to ~1/50 of the span). ``scipy.signal.find_peaks`` is used when
-    available; otherwise a numpy-only local-maxima + greedy NMS fallback is used.
+    ``max(min_prominence_frac*dynamic_range, 4*MAD_noise, background_floor)`` above
+    its surroundings (where ``background_floor`` is :func:`_background_floor`), be
+    at least :data:`MIN_PEAK_WIDTH_SAMPLES` wide, and neighbouring peaks must be at
+    least ``min_separation`` apart in ``x`` (defaults to ~1/50 of the span).
+    ``scipy.signal.find_peaks`` is used when available; otherwise a numpy-only
+    local-maxima + greedy NMS fallback is used.
 
     Both detectors only see *interior* local maxima, so a peak whose maximum sits
     at the first or last sample (the profile starts or ends already on top of a
@@ -227,6 +262,14 @@ def find_profile_peaks(
     boundary peaks: an end sample counts as a peak when it is above the same
     background floor the interior detectors use and does not rise into an
     interior neighbour.
+
+    The relative part of the gate scales with the profile's dynamic range, so a
+    tall peak inflates the range and hides shorter neighbours. With
+    ``iterative=True`` (default), after the first pass each detected peak is
+    flattened to its local baseline and detection re-runs on the residual, whose
+    smaller dynamic range lowers the relative gate enough to reveal weaker peaks;
+    the fixed ``background_floor`` keeps that residual gate from collapsing onto
+    background. Set ``iterative=False`` for a single pass.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -237,28 +280,87 @@ def find_profile_peaks(
     order = np.argsort(x)
     x, y = x[order], y[order]
 
-    dyn = float(np.max(y) - np.min(y))
-    if dyn <= 0:
+    dyn0 = float(np.max(y) - np.min(y))
+    if dyn0 <= 0:
         return []
-    prominence = max(min_prominence_frac * dyn, 4.0 * _robust_noise(y))
-    if prominence <= 0:
-        prominence = 0.1 * dyn
     span = float(x.max() - x.min())
     if min_separation is None:
         min_separation = span / 50.0 if span > 0 else 0.0
 
-    idx = _find_peaks_scipy(x, y, prominence, min_separation)
-    if idx is None:
-        idx = _find_peaks_numpy(x, y, prominence, min_separation)
+    # Background floor from the *original* profile. Every pass gates on at least
+    # this, so peeling a dominant peak lowers the relative term (revealing genuine
+    # subsidiary peaks) but never drops the gate onto background bumps.
+    abs_floor = _background_floor(y)
 
-    if include_edges:
-        floor = float(np.median(y)) + prominence
-        idx = sorted(set(idx) | set(_edge_peaks(x, y, floor, idx, min_separation)))
+    found = _detect_peaks_once(
+        x, y, min_prominence_frac, min_separation, include_edges, abs_floor
+    )
 
+    if iterative and found:
+        work = y.copy()
+        for _ in range(max_peaks):
+            # Flatten every already-found peak to its local baseline so the
+            # residual's dynamic range shrinks and weaker peaks clear the gate.
+            for i in found:
+                lo, hi = _peak_span(work, int(i))
+                work[lo : hi + 1] = min(float(work[lo]), float(work[hi]))
+            if float(np.max(work) - np.min(work)) <= 0:
+                break
+            new = _detect_peaks_once(
+                x, work, min_prominence_frac, min_separation, include_edges, abs_floor
+            ) - found
+            if not new:
+                break
+            found |= new
+
+    idx = sorted(found)
     # Keep the strongest ``max_peaks`` but return them in positional order.
     if len(idx) > max_peaks:
         idx = sorted(sorted(idx, key=lambda i: y[i], reverse=True)[:max_peaks])
     return [int(i) for i in idx]
+
+
+def _detect_peaks_once(
+    x, y, min_prominence_frac, min_separation, include_edges, abs_floor: float = 0.0
+) -> set[int]:
+    """One detection pass over ``(x, y)``; returns a set of peak indices.
+
+    ``abs_floor`` is a hard lower bound on the prominence gate (from the caller's
+    original, un-peeled profile) so the gate cannot collapse on a flattened
+    residual. Assumes ``x`` is sorted ascending and finite (caller guarantees).
+    """
+    dyn = float(np.max(y) - np.min(y))
+    if dyn <= 0:
+        return set()
+    prominence = max(min_prominence_frac * dyn, 4.0 * _robust_noise(y), abs_floor)
+    if prominence <= 0:
+        prominence = 0.1 * dyn
+
+    idx = _find_peaks_scipy(x, y, prominence, min_separation)
+    if idx is None:
+        idx = _find_peaks_numpy(x, y, prominence, min_separation)
+    found = set(int(i) for i in idx)
+
+    if include_edges:
+        floor = float(np.median(y)) + prominence
+        found |= set(_edge_peaks(x, y, floor, found, min_separation))
+    return found
+
+
+def _peak_span(y, i: int) -> tuple[int, int]:
+    """Window around peak ``i`` bounded by the nearest local minima (or ends).
+
+    Walks left/right while the profile is descending; stops at the first sample
+    that starts rising again (a valley) or at the array boundary.
+    """
+    n = len(y)
+    lo = i
+    while lo > 0 and y[lo - 1] <= y[lo]:
+        lo -= 1
+    hi = i
+    while hi < n - 1 and y[hi + 1] <= y[hi]:
+        hi += 1
+    return lo, hi
 
 
 def _find_peaks_scipy(x, y, prominence, min_separation):
@@ -275,8 +377,12 @@ def _find_peaks_scipy(x, y, prominence, min_separation):
             distance = max(1, int(round(min_separation / dx)))
     # Gate on both prominence and an absolute height floor so pure noise (which
     # can still show prominent-looking excursions) does not register as peaks.
+    # ``width`` (in samples, at half-max) drops lone single-sample spikes.
     floor = float(np.median(y)) + prominence
-    peaks, _ = find_peaks(y, prominence=prominence, height=floor, distance=distance)
+    peaks, _ = find_peaks(
+        y, prominence=prominence, height=floor, distance=distance,
+        width=MIN_PEAK_WIDTH_SAMPLES,
+    )
     return list(peaks)
 
 
