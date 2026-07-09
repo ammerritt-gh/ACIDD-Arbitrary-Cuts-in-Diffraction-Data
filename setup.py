@@ -13,7 +13,12 @@ setup(
     description="Make arbitrary cuts in xy slices with binning",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    packages=find_packages(),
-    python_requires=">=3.7",
+    license="GPL-3.0-or-later",
+    classifiers=[
+        "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+        "Programming Language :: Python :: 3.13",
+    ],
+    packages=find_packages(exclude=["tests", "tests.*"]),
+    python_requires=">=3.13",
     install_requires=requirements,
 )

@@ -17,8 +17,8 @@ set "TOOLS=%HERE%tools"
 set "UV=%TOOLS%\uv.exe"
 set "VENV_PY=%HERE%.venv\Scripts\python.exe"
 
-REM Pinned uv release (change tag to upgrade).
-set "UV_VERSION=0.9.5"
+REM Pinned uv release (change tag to upgrade; keep in sync with installer\WINDOWS-install-ACIDD.bat).
+set "UV_VERSION=0.11.18"
 set "UV_URL=https://github.com/astral-sh/uv/releases/download/%UV_VERSION%/uv-x86_64-pc-windows-msvc.zip"
 
 REM --- 1. bootstrap uv into tools\ if missing ---------------------------------
@@ -45,7 +45,7 @@ if not exist "%VENV_PY%" (
 
 REM --- 3. install / refresh dependencies (fast, cached) -----------------------
 echo [ACIDD] Checking dependencies ...
-"%UV%" pip install --python "%VENV_PY%" -r "%HERE%requirements.txt" || goto :error
+"%UV%" pip install --python "%VENV_PY%" -r "%HERE%requirements.lock.txt" || goto :error
 
 REM --- 4. launch, forwarding any args ----------------------------------------
 "%VENV_PY%" "%HERE%main.py" %*

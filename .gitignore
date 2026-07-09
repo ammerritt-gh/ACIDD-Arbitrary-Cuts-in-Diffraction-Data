@@ -141,5 +141,8 @@ data/
 # ACIDD session persistence
 config/
 
-# Downloaded launcher tooling (uv.exe fetched by run.bat / run.ps1)
+# Downloaded launcher tooling (uv.exe fetched by run.bat)
 tools/
+
+# Plot exports saved from the GUI (root only; tests/fixtures CSVs are tracked)
+/test_plot*.csv

@@ -1,181 +1,135 @@
 # ACIDD — Arbitrary Cuts In Diffraction Data
-Make arbitrary cuts in xy slices with binning.
 
-## Overview
+**Version 1.0.0** · [GPL-3.0-or-later](LICENSE)
 
-ACIDD provides tools for working with .img files using the fabio library. It allows users to:
-- Open .img files
-- View external (H, K, L) coordinates for each pixel
-- View internal (x, y) coordinates for each pixel
-- Read pixel values at specific coordinates
-- **Create arbitrary line cuts with precise integration and binning** ✨ NEW!
+ACIDD is a desktop GUI for exploring single-crystal diffraction images and
+extracting quantitative 1-D line cuts from them. Load CrysAlisPro unwarp
+reciprocal-space layers (or raw rotation frames), draw arbitrary cuts through
+the data, and get integrated intensity profiles with peak fitting — in pixel
+or HKL (r.l.u.) coordinates.
 
-## Quick start (Windows — no Python needed)
+![ACIDD main window](docs/images/acidd-main-window.png)
 
-Double-click **`run.bat`** (or run `.\run.ps1` in PowerShell).
+## Features
 
-On the first run it downloads everything it needs — a small tool called
-[uv](https://docs.astral.sh/uv/), its own Python 3.13, and the required
-packages — into a local `.venv`. **Nothing has to be preinstalled**, not even
-Python. Internet is required only the first time; later runs are fast and work
-offline. If setup fails, the window stays open showing the error.
+- Open `.img` diffraction images (via [fabio](https://www.silx.org/doc/fabio/latest/)),
+  with a multi-file workspace
+- Pixel → HKL coordinate mapping from sibling `.dcunwarp`/`.par` metadata,
+  with live H/K/L readout under the cursor
+- **Arbitrary line cuts** with adjustable integration width and step size,
+  in pixels or r.l.u.
+- Peak fitting per cut (position, height, FWHM, integrated intensity),
+  auto-centering, peak splitting, and 2-D area integration
+- Cut templates: save a set of cuts and re-apply it to other files
+- Session persistence — files, cuts, and layout are restored on restart
+- Dockable panels (rearrange, float, resize), linear/log intensity scaling,
+  CSV export of cut profiles
 
-## Installation (developers)
+![Cut profile with peak fit](docs/images/acidd-cut-profile.png)
 
-If you already manage your own Python environment:
+## Installation
+
+### Windows installer (recommended)
+
+Download [`installer/WINDOWS-install-ACIDD.bat`](installer/WINDOWS-install-ACIDD.bat)
+and double-click it. It installs ACIDD into your user profile (no admin
+rights), fetches a checksum-verified copy of [uv](https://docs.astral.sh/uv/)
+and Python 3.13, and creates a desktop shortcut. See the
+[installation guide](installer/ACIDD-Installation-README.md) for details,
+updating, and uninstalling.
+
+### From a clone (Windows — no Python needed)
+
+Clone the repository and double-click **`run.bat`**. On first run it
+downloads uv, its own Python 3.13, and the pinned dependencies into a local
+`.venv`; nothing has to be preinstalled. Internet is required only the first
+time. If setup fails, the window stays open showing the error.
+
+### Developers (any platform)
+
+The launchers above are Windows-only, but the code itself is cross-platform.
+With Python ≥ 3.13:
 
 ```bash
 pip install -r requirements.txt
+python main.py
 ```
 
-Or install in development mode:
-
-```bash
-pip install -e .
-```
+Or install the package in development mode with `pip install -e .`
+(`requirements.lock.txt` holds the exact pinned versions the launchers use).
 
 ## Usage
 
-### Basic Usage
+Start the GUI (`python main.py`, `run.bat`, or the desktop shortcut), then:
 
-```python
-from acidd import ImgReader
+1. Click **Add files** in the Files dock and pick one or more `.img` files.
+   If a matching `.dcunwarp` and `.par` file sit next to the image, ACIDD
+   maps pixels to HKL automatically and shows r.l.u. coordinates in the
+   header bar.
+2. Click **Make Cut** in the Cuts dock, click to place the start marker,
+   then click again to place the end marker. Drag either marker at any time
+   to refine the cut.
+3. Adjust **Cut width** (integration width perpendicular to the cut) and
+   **Step along cut** with the spinboxes — the profile updates live.
+4. Use **Fit Cut** to fit the peak in the selected cut, **Auto-center** to
+   snap the cut onto the nearest peak, and **Split Peaks** to divide a cut
+   spanning several reflections.
+5. Save the current set of cuts as a **template** and apply it to other
+   files, or enable *Auto-apply to new files*.
 
-# Open an .img file
-reader = ImgReader("path/to/your/file.img")
+See [CUT_FEATURE_GUIDE.md](CUT_FEATURE_GUIDE.md) for a detailed walkthrough
+of the cut feature.
 
-# Get image dimensions
-shape = reader.get_shape()
-print(f"Image shape: {shape}")
+Your session (workspace files, cuts, dock layout) is saved automatically to
+`config/session.json` and restored on the next start.
 
-# Get pixel value at internal coordinates (x, y)
-value = reader.get_pixel_value(x=100, y=150)
-print(f"Pixel value: {value}")
+### Scripting with the `acidd` package
 
-# Get internal coordinates
-internal = reader.get_internal_coordinates(x=100, y=150)
-print(f"Internal coords: {internal}")  # {'x': 100, 'y': 150}
-
-# Get external (H, K, L) coordinates
-external = reader.get_external_coordinates(x=100, y=150)
-print(f"External coords: {external}")  # {'H': ..., 'K': ..., 'L': ...}
-
-# Get complete pixel information
-pixel_info = reader.get_pixel_info(x=100, y=150)
-print(pixel_info)
-# {
-#   'internal': {'x': 100, 'y': 150},
-#   'external': {'H': ..., 'K': ..., 'L': ...},
-#   'value': ...
-# }
-
-# Close the reader when done
-reader.close()
-```
-
-### Using Context Manager
+The GUI is built on an importable package you can use directly:
 
 ```python
 from acidd import ImgReader
 
 with ImgReader("path/to/your/file.img") as reader:
-    pixel_info = reader.get_pixel_info(x=100, y=150)
-    print(pixel_info)
-# File is automatically closed
+    print(reader.get_shape())
+    print(reader.get_pixel_info(x=100, y=150))
 ```
 
-### Command Line Example
-
-Run the example script:
+`example_usage.py` is a small command-line demo:
 
 ```bash
-python example_usage.py path/to/your/file.img
-
-# Or with specific coordinates
 python example_usage.py path/to/your/file.img 100 150
 ```
 
-### GUI Launcher
-
-Start a PySide6 interface with dockable panels for loading `.img`
-files via the standard file dialog:
-
-```bash
-python main.py
-```
-
-Once running, click **Load .img File** to open a dialog, choose a file, and the
-window will display:
-
-- A grayscale preview of the image (auto-scaled to fit the window) in a dockable panel
-- Live coordinate readouts as you move the mouse (x/y, H/K/L, and pixel value)
-- Image dimensions, pixel statistics (min/max/mean/center), and a header preview in a dockable file information panel
-- Min/Max intensity sliders (actual pixel values) plus a linear/log display toggle in a dockable view controls panel
-- **Cuts dock** for creating arbitrary line cuts with adjustable binning parameters
-
-The interface uses QDockWidget, allowing you to rearrange, float, and resize panels as needed.
-
-### Cut Feature
-
-Create arbitrary line cuts through your image data with precise integration:
-
-1. Click **Make Cut** in the Cuts dock (a teal crosshair follows your cursor while cut mode is active)
-2. Click to place the green **Start** marker, move the mouse to preview the cyan guide line, then click to place the magenta **End** marker
-3. Drag either marker at any time to refine the cut—saved cuts update automatically
-4. Adjust bin size (width) and step size (spacing) with the spinboxes
-5. View the integrated intensity profile in real-time
-
-See [CUT_FEATURE_GUIDE.md](CUT_FEATURE_GUIDE.md) for detailed usage instructions.
-
 ## Troubleshooting
 
-- **Fabio missing**: The `ImgReader` relies on the [fabio](https://www.silx.org/doc/fabio/latest/getting_started.html)
-    library. Install all dependencies with `pip install -r requirements.txt`.
-- **Verify your file**: Run the quick check below. If it prints the shape and a
-    sample pixel value, fabio can read your file and the GUI should work as well.
+- **File won't open**: ACIDD reads images through fabio. Check that fabio can
+  read your file:
 
-```bash
-python -c "import fabio; img = fabio.open(r'data/TaSe2_2_0002_0035_unwarp_1_030_0p8.img'); print('shape:', img.data.shape); print('center pixel:', img.data[img.data.shape[0]//2, img.data.shape[1]//2])"
-```
+  ```bash
+  python -c "import fabio; img = fabio.open(r'path\to\your\file.img'); print(img.data.shape)"
+  ```
 
+- **No HKL coordinates**: the pixel → HKL mapping needs the `.dcunwarp` and
+  `.par` files produced alongside CrysAlisPro unwarp layers. Without them
+  ACIDD still works in pixel coordinates.
 - **Still failing?** Note the exact error message shown in the console or GUI
-    dialog and share it; the message already includes the filename and the reason
-    raised by fabio.
-
-## API Reference
-
-### ImgReader Class
-
-#### Methods
-
-- `__init__(filepath=None)`: Initialize reader, optionally opening a file
-- `open(filepath)`: Open a .img file
-- `get_data()`: Get raw image data as numpy array
-- `get_shape()`: Get image dimensions (height, width)
-- `get_pixel_value(x, y)`: Get pixel value at internal coordinates
-- `get_internal_coordinates(x, y)`: Get validated internal (x, y) coordinates
-- `get_external_coordinates(x, y)`: Get external (H, K, L) coordinates
-- `get_pixel_info(x, y)`: Get complete pixel information (coordinates + value)
-- `get_header()`: Get image header metadata
-- `close()`: Close the image and free resources
-
-## External Coordinates
-
-The `get_external_coordinates()` method attempts to compute reciprocal space coordinates (H, K, L) based on image header metadata. The transformation depends on your experimental setup.
-
-By default, the method looks for these header keys:
-- `H_START`, `H_STEP`: For H coordinate calculation
-- `K_START`, `K_STEP`: For K coordinate calculation  
-- `L_START` or `L_VALUE`: For L coordinate
-
-You may need to customize the coordinate transformation based on your specific instrument and experimental setup.
+  dialog — it includes the filename and the reason raised by fabio — and
+  [open an issue](https://github.com/ammerritt-gh/ACIDD-Arbitrary-Cuts-in-Diffraction-Data/issues).
 
 ## Requirements
 
-- Python >= 3.7
-- fabio >= 0.14.0
-- numpy >= 1.20.0
+- Python ≥ 3.13 (the Windows launchers install this automatically)
+- fabio, numpy, scipy, Pillow, PySide6, pyqtgraph — see
+  [requirements.txt](requirements.txt) (loose) and
+  [requirements.lock.txt](requirements.lock.txt) (exact pins)
+
+## Development
+
+- Run the test suite: `python -m pytest tests/`
+- Internal design notes live in [docs/dev/](docs/dev/)
 
 ## License
 
-See repository for license information.
+ACIDD is free software, released under the
+[GNU General Public License v3.0 or later](LICENSE).

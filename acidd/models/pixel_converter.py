@@ -7,7 +7,7 @@ Two converter models are provided:
   the sibling ``.dcunwarp`` (origin ``Os`` + in-plane reciprocal directions ``L1``/``L2``)
   and the scan ``.par`` (unit cell -> Busing-Levy ``B``).
 * :class:`GoniometerConverter` (secondary) - for **raw rotation frames** (``.esperanto``);
-  implements ``h = (UB)^-1 R^-1 (k_f - k_i)`` per ``Conversion_Report.md``.
+  implements ``h = (UB)^-1 R^-1 (k_f - k_i)`` per ``docs/dev/Conversion_Report.md``.
 
 The legacy :class:`PixelConverter` (naive ``Q = k_f - k_i``) is kept only for backward
 compatibility / tests; it is no longer the default.
@@ -422,7 +422,7 @@ class GoniometerConverter(_GridMixin):
     """Raw-frame pixel -> HKL via ``h = (UB)^-1 R^-1 (k_f - k_i)``.
 
     Works in the Oxford-Diffraction e-frame (e1 toward source, e3 up = omega axis,
-    e2 = e3 x e1).  Sign conventions follow ``Conversion_Report.md`` and are
+    e2 = e3 x e1).  Sign conventions follow ``docs/dev/Conversion_Report.md`` and are
     **provisional** beyond the origin test (the beam-centre pixel gives Q = 0 -> hkl = 0
     regardless of rotation sign); full Bragg validation is future work.
 

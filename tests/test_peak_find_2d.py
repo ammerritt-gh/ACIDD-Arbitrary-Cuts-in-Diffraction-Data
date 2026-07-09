@@ -164,7 +164,7 @@ class TestFindProfilePeaks(unittest.TestCase):
         import csv
         from pathlib import Path
 
-        path = Path(__file__).resolve().parents[1] / name
+        path = Path(__file__).resolve().parent / "fixtures" / name
         xs, ys = [], []
         with path.open(newline="") as fh:
             reader = csv.reader(fh)

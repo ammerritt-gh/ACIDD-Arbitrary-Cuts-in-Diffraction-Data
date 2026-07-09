@@ -13,7 +13,7 @@ A "cut" is a line drawn through the image where the program integrates pixel int
 
 ### 1. Load an Image
 
-First, load an `.img` file using the "Load .img File" button in the File Information dock.
+First, load an `.img` file using the **Add files** button in the Files dock, then select it in the workspace list.
 
 ### 2. Open the Cuts Dock
 
@@ -29,8 +29,9 @@ The Cuts dock should be visible on the right side of the window. If not, go to *
 ### 4. Adjust the Cut
 
 - **Drag the markers**: After creating a cut—or when recalling one from the list—you can drag either the Start or End marker to reposition it. The cut profile and saved coordinates update instantly.
-- **Adjust bin size**: Use the "Bin size" spinbox to control the width of integration boxes perpendicular to the cut line
-- **Adjust step size**: Use the "Step size" spinbox to control the length of integration boxes parallel to the cut line (distance between consecutive boxes)
+- **Adjust cut width**: Use the **Cut width (⊥)** spinbox to control the width of integration boxes perpendicular to the cut line
+- **Adjust step size**: Use the **Step along cut (∥)** spinbox to control the length of integration boxes parallel to the cut line (distance between consecutive boxes)
+- **Units**: switch the spinboxes between **Pixels** and **HKL (r.l.u.)** with the Units radio buttons
 
 ### 5. View the Results
 
@@ -51,12 +52,23 @@ The cut profile is displayed in the "Cut Profile" plot showing:
 
 - After creating a cut, it's automatically added to the "Active Cuts" list
 - Select a cut from the list to view and modify it
-- Click **"Delete Cut"** to remove the selected cut
+- Click **"Delete Cut"** to remove the selected cut, or **"Delete All"** to clear the list
 - Create multiple cuts by clicking "Make Cut" again
+
+### 8. Fit, Auto-center, and Templates
+
+- **Fit Cut** fits a peak to the selected cut profile and reports position,
+  height, FWHM, and integrated intensity
+- **Auto-center** snaps the selected cut onto the nearest peak
+- **Split Peaks** divides a cut that spans several reflections into one cut
+  per peak (with a confirmation dialog)
+- **Save as template…** stores the current set of cuts; **Apply** recreates
+  them on another file (or enable *Auto-apply to new files*)
+- Cut profiles can be exported to CSV
 
 ## Parameters Explained
 
-### Bin Size
+### Cut Width
 The **width** of the integration box perpendicular to the cut line.
 - Larger values integrate over a wider area around the line
 - Smaller values provide more localized measurements
@@ -86,8 +98,8 @@ Each point on the cut profile represents the integrated intensity over a rectang
 
 ## Tips
 
-1. **Start with default values**: The default bin and step sizes (1.0) are a good starting point
-2. **Adjust for noise**: Increase bin size to average over more pixels if data is noisy
+1. **Start with default values**: The default cut width and step size (1.0) are a good starting point
+2. **Adjust for noise**: Increase the cut width to average over more pixels if data is noisy
 3. **Fine detail**: Decrease step size to capture fine details along the cut
 4. **Check the boxes**: The yellow dotted boxes show where integration is happening - verify they cover your feature of interest
 5. **Real-time updates**: All parameters update the profile in real-time, so experiment freely
@@ -98,7 +110,7 @@ Each point on the cut profile represents the integrated intensity over a rectang
 2. Identify a feature you want to analyze
 3. Click "Make Cut" and place markers at the start and end of the feature
 4. Adjust markers by dragging if needed
-5. Adjust bin/step sizes to optimize signal-to-noise and resolution
+5. Adjust cut width / step size to optimize signal-to-noise and resolution
 6. Read integrated intensities from the cut profile plot
 7. Create additional cuts to compare different directions or features
 
@@ -111,7 +123,7 @@ Each point on the cut profile represents the integrated intensity over a rectang
 **Cut profile is flat/zero**:
 - Check that your cut line passes through regions with non-zero intensity
 - Verify the image loaded correctly
-- Try increasing bin size to integrate over a larger area
+- Try increasing the cut width to integrate over a larger area
 
 **Performance issues**:
 - The visualization limits box display to 50 boxes for performance
@@ -126,8 +138,5 @@ Each point on the cut profile represents the integrated intensity over a rectang
 ## Future Enhancements
 
 Potential future additions to the cut feature:
-- Export cut data to CSV/text files
-- Save/load cut configurations
-- Fit functions to cut profiles
 - Uncertainty/error estimates
 - Integration along curved paths
