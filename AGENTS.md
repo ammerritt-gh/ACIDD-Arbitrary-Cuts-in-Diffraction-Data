@@ -120,3 +120,12 @@ Cheapest first. Use the launcher-built `.venv`:
 ---
 
 *Last updated: 2026-07-12.*
+
+## Declarations
+
+Read by the acs runtime (`acs-job`): the test command land runs, and the Handbook UI set this repository marks.
+
+```acs
+test-command: V:\APE\Science\ACIDD\.venv\Scripts\python.exe -m pytest tests/ -q
+handbook-sets: ui-professional
+```
